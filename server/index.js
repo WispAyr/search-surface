@@ -58,6 +58,9 @@ app.use('/api/internal', internalRoutes);
 const { accountLinks: accountLinkRoutes, talkgroup: talkgroupRoutes } = require('./routes/account-links');
 app.use('/api/account-links', accountLinkRoutes);
 app.use('/api/talkgroup', talkgroupRoutes);
+// search.<tenant>.ops → Crosspoint (off unless CROSSPOINT_SEARCH_OPS=1; per-tenant allowlist + owner consent)
+app.use('/api/crosspoint', require('./routes/crosspoint'));
+require('./lib/crosspoint-search-ops').startFromEnv(require('./db').db);
 
 // ── TTL cache for upstream proxies (mirrors prism-surface) ──
 const proxyCache = new Map();
