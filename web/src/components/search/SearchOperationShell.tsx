@@ -27,6 +27,7 @@ import { ZelloPanel } from "../ZelloPanel";
 import { MapLayerPanel } from "./MapLayerPanel";
 import { StreetLens } from "./StreetLens";
 import { DroneMissionPanel } from "./DroneMissionPanel";
+import { DroneFleetPanel } from "./DroneFleetPanel";
 import { PanelRightOpen, Map as MapIcon, Layers, Box, ChevronRight, ChevronLeft } from "lucide-react";
 
 const SearchMap = dynamic(() => import("./SearchMap").then((m) => m.SearchMap), {
@@ -272,7 +273,7 @@ export function SearchOperationShell({ operationId }: SearchOperationShellProps)
             {rightPanel === "datums" && <DatumsPanel operation={op} onRefresh={refresh} />}
             {rightPanel === "timeline" && <SubjectTimeline operation={op} />}
             {rightPanel === "sar" && <SarToolsPanel operation={op} />}
-            {rightPanel === "drone" && <DroneMissionPanel operation={op} />}
+            {rightPanel === "drone" && <><DroneFleetPanel operation={op} /><DroneMissionPanel operation={op} /></>}
             {rightPanel === "reports" && <ReportsPanel operationId={op.id} />}
             {rightPanel === "comms" && <CommsLog operationId={op.id} />}
             {rightPanel === "zello" && <ZelloPanel operationId={op.id} persistToLog />}

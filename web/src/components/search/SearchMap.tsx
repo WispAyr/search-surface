@@ -10,6 +10,7 @@ import { AirActivityLayer } from "./AirActivityLayer";
 import { PremisesLayer } from "./PremisesLayer";
 import { SarOverlays } from "./SarOverlays";
 import { DroneMissionLayer } from "./DroneMissionLayer";
+import { DroneLiveLayer } from "./DroneLiveLayer";
 import type { SearchOperation, SearchZone, SearchDatum } from "@/types/search";
 import { TERRAIN_FILL, compositionLabel } from "@/lib/terrainClassifier";
 import { nextSearchableWindow, formatWindowStatus, TIDE_STATE_FILL } from "@/lib/tideWindows";
@@ -231,6 +232,7 @@ export function SearchMap({ operation, onDatumSet, onSecondaryDatumPick }: Searc
 
       {/* Drone mission planner: drawing, preview path, saved missions */}
       <DroneMissionLayer />
+      <DroneLiveLayer />
 
       {/* UK Airspace restrictions overlay */}
       <AirspaceLayer visible={showAirspace} />
