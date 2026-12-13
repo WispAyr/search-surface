@@ -17,6 +17,7 @@ const zelloRoutes = require('./routes/zello');
 const integrationsRoutes = require('./routes/integrations');
 const preferencesRoutes = require('./routes/preferences');
 const { router: internalRoutes } = require('./routes/internal');
+const droneMissionRoutes = require('./routes/drone-missions');
 
 const app = express();
 const PORT = process.env.API_PORT || 4078;
@@ -124,6 +125,8 @@ app.use('/api/prism', async (req, res) => {
   }
 });
 
+// ── Drone mission planner (DJI WPML KMZ / Litchi / KML / GPX) ──
+app.use('/api/search/drone', droneMissionRoutes);
 // ── Search helpers (geocode, OSM, LPB, airspace) — must come first ──
 app.use('/api/search', searchHelperRoutes);
 // ── Search operations (zones, teams, reports, comms, SITREP, field) ──
