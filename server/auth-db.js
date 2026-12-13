@@ -72,6 +72,14 @@ try {
   db.exec(`ALTER TABLE tenant_users ADD COLUMN is_platform_admin INTEGER NOT NULL DEFAULT 0`);
 } catch { /* already present */ }
 
+// Per-organisation Zello switch (Ewan, 13 Dec 2026: "make zello a switch per organisation ... id rather kill it off
+// eventually"). New tenants default OFF. When the column is first added, tenants that already have Zello configured are
+// switched ON so nobody loses a tool they use today. ZELLO_PANEL=0 in env stays a global kill switch.
+try {
+  db.exec(`ALTER TABLE tenants ADD COLUMN zello_enabled INTEGER NOT NULL DEFAULT 0`);
+  db.exec(`UPDATE tenants SET zello_enabled = 1 WHERE id IN (SELECT tenant_id FROM tenant_settings WHERE key = 'zello.config')`);
+} catch { /* already present */ }
+
 function nowIso() { return new Date().toISOString(); }
 function uuid() { return crypto.randomUUID(); }
 function token(bytes = 32) { return crypto.randomBytes(bytes).toString('hex'); }
@@ -101,6 +109,15 @@ const tenants = {
   },
   get(id) {
     return db.prepare('SELECT * FROM tenants WHERE id = ?').get(id) || null;
+  },
+  zelloEnabled(id, env = process.env) {
+    if (env.ZELLO_PANEL === '0') return false;
+    const row = db.prepare('SELECT zello_enabled FROM tenants WHERE id = ?').get(id);
+    return Boolean(row && row.zello_enabled === 1);
+  },
+  setZelloEnabled(id, on) {
+    db.prepare('UPDATE tenants SET zello_enabled = ? WHERE id = ?').run(on ? 1 : 0, id);
+    return this.zelloEnabled(id);
   },
   getBySlug(slug) {
     return db.prepare('SELECT * FROM tenants WHERE slug = ?').get(slug) || null;

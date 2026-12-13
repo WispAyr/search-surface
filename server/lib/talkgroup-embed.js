@@ -56,8 +56,7 @@ function embedConfig(env = process.env) {
     issuer: env.TALKGROUP_EMBED_ISSUER || DEFAULT_ISSUER,
     origin: env.TALKGROUP_EMBED_ORIGIN || 'https://' + (env.TALKGROUP_EMBED_ISSUER || DEFAULT_ISSUER),
     panelScript: env.TALKGROUP_PANEL_SCRIPT || DEFAULT_PANEL_SCRIPT,
-    // Zello stays available behind a flag until the talkgroup panel is proven. Default ON so a deploy never removes a
-    // tool operators use today; set ZELLO_PANEL=0 to retire it.
+    // Global Zello kill switch only; the per-organisation switch is tenants.zello_enabled (auth-db).
     zelloEnabled: env.ZELLO_PANEL !== '0',
   };
 }

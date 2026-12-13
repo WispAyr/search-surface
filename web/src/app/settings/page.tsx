@@ -50,7 +50,7 @@ function SettingsInner() {
           )}
         </section>
 
-        <ZelloSettings />
+        <ZelloSwitch />
 
         <IntegrationsSettings />
 
@@ -75,6 +75,62 @@ function SettingsInner() {
         )}
       </div>
     </div>
+  );
+}
+
+// ── Zello per-organisation switch ──
+// Owner-only toggle. Off hides the Zello tab and the server refuses every Zello endpoint for this organisation.
+// Switching off keeps any stored Zello credentials; "Remove" below is still the only way to delete them.
+function ZelloSwitch() {
+  const { user } = useAuth();
+  const isOwner = user?.role === "owner";
+  const [state, setState] = useState<{ enabled: boolean; global_off: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    fetch("/api/zello/enabled", { credentials: "include" })
+      .then((r) => r.json())
+      .then((d) => setState({ enabled: Boolean(d.enabled), global_off: Boolean(d.global_off) }))
+      .catch(() => setErr("Failed to load Zello switch"));
+  }, []);
+  const toggle = async () => {
+    if (!state) return;
+    const next = !state.enabled;
+    if (!next && !confirm("Switch Zello off for this organisation?\n\nThe Zello tab disappears from operations. Stored Zello credentials are kept.")) return;
+    setBusy(true); setErr(null);
+    try {
+      const r = await fetch("/api/zello/enabled", { method: "PUT", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "Failed");
+      setState({ ...state, enabled: Boolean(d.enabled) });
+    } catch (e) { setErr(e instanceof Error ? e.message : "Failed"); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <section className="bg-surface-800 border border-surface-700 rounded-lg p-5">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 mb-1 text-fg-2">
+              <Radio size={16} className="text-accent" />
+              <h2 className="text-sm font-semibold uppercase tracking-wide">Zello</h2>
+            </div>
+            <p className="text-xs text-fg-4">
+              {state?.global_off ? "Zello is switched off for the whole server." : state?.enabled ? "On for this organisation. Talkgroup is the replacement; switch Zello off once you no longer need it." : "Off for this organisation. Use the Talkgroup tab for team comms."}
+            </p>
+            {err && <p className="text-xs text-red-400 mt-1">{err}</p>}
+          </div>
+          {state && (isOwner ? (
+            <button onClick={toggle} disabled={busy || (state.global_off && !state.enabled)} role="switch" aria-checked={state.enabled}
+              className={"px-3 py-1.5 text-xs rounded transition disabled:opacity-50 " + (state.enabled ? "bg-accent text-black hover:bg-accent/80" : "bg-surface-700 hover:bg-surface-600")}>
+              {state.enabled ? "On — switch off" : "Off — switch on"}
+            </button>
+          ) : (
+            <span className="text-xs text-fg-3">{state.enabled ? "On" : "Off"}</span>
+          ))}
+        </div>
+      </section>
+      {state?.enabled && <ZelloSettings />}
+    </>
   );
 }
 

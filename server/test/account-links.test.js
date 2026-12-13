@@ -131,7 +131,7 @@ test('embed is off without a key or kid, refuses a non-Ed25519 key, and needs a 
   assert.equal(embedConfig({ TALKGROUP_EMBED_KEY_PEM: kp.privateKey.export({ type: 'pkcs8', format: 'pem' }), TALKGROUP_EMBED_KID: 'x' }).enabled, true);
   assert.throws(() => mintEmbedToken({ id: 'u-1' }, { env: {} }), (e) => e.status === 503);
   assert.throws(() => mintEmbedToken({ id: 'u-1' }, { env: tgEnv, tenant: '' }), (e) => e.status === 409);
-  assert.equal(embedConfig({}).zelloEnabled, true); assert.equal(embedConfig({ ZELLO_PANEL: '0' }).zelloEnabled, false);
+  assert.equal(embedConfig({}).zelloEnabled, true, 'global kill switch only'); assert.equal(embedConfig({ ZELLO_PANEL: '0' }).zelloEnabled, false);
 });
 
 test('mint endpoint CSRF guard: same origin or no Origin passes, a foreign Origin is refused', () => {
