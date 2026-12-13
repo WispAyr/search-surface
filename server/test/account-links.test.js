@@ -5,7 +5,11 @@ const assert = require('node:assert/strict');
 const Database = require('better-sqlite3');
 const { makeAccountLinks } = require('../lib/account-links');
 const jwt = require('../lib/jwt-hs256');
-const { mintEmbedToken, embedConfig, MAX_TTL_S } = require('../lib/talkgroup-embed');
+const { mintEmbedToken, embedConfig, sameOrigin, MAX_TTL_S } = require('../lib/talkgroup-embed');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const SECRET = 'x'.repeat(48);
 const env = { ACCOUNT_LINK_SECRET: SECRET };
@@ -92,28 +96,46 @@ test('linking is off without ACCOUNT_LINK_SECRET', () => {
   assert.throws(() => s.request(alice, 'drones', { consent: true }), (e) => e.status === 503);
 });
 
-const tgEnv = { TALKGROUP_EMBED_SECRET: 'e'.repeat(40), TALKGROUP_PANEL_URL: 'https://ptt.talkgroup.tech/embed' };
-const ctx = { id: 't-1', slug: 'wispayr', user_id: 'u-1', email: 'alice@example.org', role: 'owner', display_name: 'Alice' };
+// ── Embed token: WispAyr/poc-radio docs/embed-token-contract.md (PR #95) ──
+const kp = crypto.generateKeyPairSync('ed25519');
+const keyFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-')), 'k.pem');
+fs.writeFileSync(keyFile, kp.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+const tgEnv = { TALKGROUP_EMBED_KEY_FILE: keyFile, TALKGROUP_EMBED_KID: 'search-2026-12' };
+const decode = (tok) => { const [h, b, sig] = tok.split('.'); return { head: JSON.parse(Buffer.from(h, 'base64url')), body: JSON.parse(Buffer.from(b, 'base64url')),
+  ok: crypto.verify(null, Buffer.from(h + '.' + b), kp.publicKey, Buffer.from(sig, 'base64url')) }; };
 
-test('embed token follows the provisional contract and lives <= 5 minutes', () => {
-  const out = mintEmbedToken(ctx, { env: { ...tgEnv, TALKGROUP_EMBED_TTL_S: '9999' }, operationId: 'op-1' });
-  const p = jwt.verify(out.token, tgEnv.TALKGROUP_EMBED_SECRET, { aud: 'talkgroup', iss: 'search' });
-  assert.equal(p.sub, 'search:u-1'); assert.equal(p.tenant, 'wispayr'); assert.deepEqual(p.ctx, { operation_id: 'op-1' });
-  assert.ok(p.exp - p.iat <= MAX_TTL_S); assert.ok(p.jti);
-  assert.equal(p.tg_tenant, undefined);
+test('embed token is an EdDSA JWT with kid and the contract claims; exp - iat <= 60 even if asked for more', () => {
+  const out = mintEmbedToken({ id: 'u-1', name: 'Alice' }, { tenant: 'wispayr', env: { ...tgEnv, TALKGROUP_EMBED_TTL_S: '900' } });
+  const t = decode(out.token);
+  assert.ok(t.ok, 'signature verifies with the public key');
+  assert.deepEqual(t.head, { alg: 'EdDSA', typ: 'JWT', kid: 'search-2026-12' });
+  assert.equal(t.body.iss, 'search.wispayr.online'); assert.equal(t.body.aud, 'talkgroup.tech'); assert.equal(t.body.sub, 'u-1');
+  assert.equal(t.body.tenant, 'wispayr'); assert.equal(t.body.name, 'Alice'); assert.equal(t.body.scope, 'listen talk sos map calls');
+  assert.equal(t.body.origin, 'https://search.wispayr.online');
+  assert.ok(Number.isInteger(t.body.iat) && t.body.exp - t.body.iat <= MAX_TTL_S && MAX_TTL_S === 60);
+  assert.ok(t.body.jti.length >= 8 && t.body.jti.length <= 128);
+  assert.notEqual(mintEmbedToken({ id: 'u-1' }, { tenant: 'wispayr', env: tgEnv }).claims.jti, out.claims.jti, 'jti unique per mint');
+  assert.ok(!out.token.includes('PRIVATE'));
 });
 
-test('embed token carries tg_tenant only for an active talkgroup link', () => {
-  const pend = mintEmbedToken(ctx, { env: tgEnv, link: { status: 'pending', peer_tenant_key: 'wispayr-tg' } });
-  assert.equal(jwt.verify(pend.token, tgEnv.TALKGROUP_EMBED_SECRET).tg_tenant, undefined);
-  const act = mintEmbedToken(ctx, { env: tgEnv, link: { status: 'active', peer_tenant_key: 'wispayr-tg' } });
-  assert.equal(jwt.verify(act.token, tgEnv.TALKGROUP_EMBED_SECRET).tg_tenant, 'wispayr-tg');
+test('scope and talkgroups come from env; unknown scopes are dropped', () => {
+  const t = decode(mintEmbedToken({ id: 'u-1' }, { tenant: 'wispayr', env: { ...tgEnv, TALKGROUP_EMBED_SCOPE: 'listen talk admin', TALKGROUP_EMBED_TALKGROUPS: 'Wispayr All, Ops' } }).token);
+  assert.equal(t.body.scope, 'listen talk'); assert.deepEqual(t.body.talkgroups, ['Wispayr All', 'Ops']);
 });
 
-test('embed is off without a secret or panel URL, and Zello stays on unless ZELLO_PANEL=0', () => {
+test('embed is off without a key or kid, refuses a non-Ed25519 key, and needs a tenant', () => {
   assert.equal(embedConfig({}).enabled, false);
-  assert.equal(embedConfig({ TALKGROUP_EMBED_SECRET: 'short', TALKGROUP_PANEL_URL: 'https://a.b' }).enabled, false);
-  assert.throws(() => mintEmbedToken(ctx, { env: {} }), (e) => e.status === 503);
-  assert.equal(embedConfig({}).zelloEnabled, true);
-  assert.equal(embedConfig({ ZELLO_PANEL: '0' }).zelloEnabled, false);
+  assert.equal(embedConfig({ TALKGROUP_EMBED_KEY_FILE: keyFile }).enabled, false, 'kid is required');
+  const rsa = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  assert.equal(embedConfig({ TALKGROUP_EMBED_KEY_PEM: rsa, TALKGROUP_EMBED_KID: 'x' }).enabled, false);
+  assert.equal(embedConfig({ TALKGROUP_EMBED_KEY_PEM: kp.privateKey.export({ type: 'pkcs8', format: 'pem' }), TALKGROUP_EMBED_KID: 'x' }).enabled, true);
+  assert.throws(() => mintEmbedToken({ id: 'u-1' }, { env: {} }), (e) => e.status === 503);
+  assert.throws(() => mintEmbedToken({ id: 'u-1' }, { env: tgEnv, tenant: '' }), (e) => e.status === 409);
+  assert.equal(embedConfig({}).zelloEnabled, true); assert.equal(embedConfig({ ZELLO_PANEL: '0' }).zelloEnabled, false);
+});
+
+test('mint endpoint CSRF guard: same origin or no Origin passes, a foreign Origin is refused', () => {
+  assert.equal(sameOrigin({ headers: { host: 'search.wispayr.online' } }), true);
+  assert.equal(sameOrigin({ headers: { host: 'search.wispayr.online', origin: 'https://search.wispayr.online' } }), true);
+  assert.equal(sameOrigin({ headers: { host: 'search.wispayr.online', origin: 'https://evil.example' } }), false);
 });

@@ -1,36 +1,39 @@
-# Talkgroup embed token and account links — PROVISIONAL contract
+# Talkgroup embed token and account links
 
-Status: **provisional**. talkgroup (WispAyr/poc-radio) is owned by the PoC Radio bot, which has not
-published its embed or link contract yet. Everything here is written so it can be aligned in one place:
-search-surface `server/lib/talkgroup-embed.js`, drones-admin `src/lib/talkgroup-embed.js`, and
-`lib/account-links.js` in each app.
+The embed token follows PoC Radio's published contract (poc-radio PR #95). Account linking (section 2) is ours and
+still provisional on the talkgroup side.
 
-## 1. Embed token (app → talkgroup panel)
+## 1. Embed token (host → talkgroup panel): implements poc-radio PR #95
+
+Source of truth: WispAyr/poc-radio `docs/embed-token-contract.md` (PR #95). This app only mints; talkgroup verifies.
 
 | | |
 |---|---|
-| alg | HS256 |
-| secret | `TALKGROUP_EMBED_SECRET` (env only, >= 32 chars, shared with talkgroup, never committed or logged) |
-| iss | `search` or `drones` |
-| aud | `talkgroup` |
-| sub | `<iss>:<local user id>` |
-| tenant | local tenant **slug** (the shared tenant key) |
-| tg_tenant | talkgroup tenant slug, only when the person has an **active** talkgroup account link |
-| email, name, role | display/context only; talkgroup must not treat email as identity |
-| ctx | optional `{ operation_id }` |
-| iat, nbf, exp | `exp - iat <= 300` s (clamped; `TALKGROUP_EMBED_TTL_S` can only shorten it) |
-| jti | random UUID; talkgroup should treat it as single-use |
-| v | `provisional-1` |
+| header | `{ alg: "EdDSA", typ: "JWT", kid }` (Ed25519 only; kid required, `TALKGROUP_EMBED_KID`) |
+| key | Ed25519 private key, `TALKGROUP_EMBED_KEY_FILE` (PKCS#8 PEM, preferred) or `TALKGROUP_EMBED_KEY_PEM`. Never committed, logged or returned. |
+| iss | this host id: `search.wispayr.online` / `drones.wispayr.online` (`TALKGROUP_EMBED_ISSUER`) |
+| aud | `talkgroup.tech` |
+| sub | this host's user id |
+| tenant | talkgroup tenant slug: the person's ACTIVE talkgroup account link, else this app's own tenant slug |
+| iat, exp | `exp - iat <= 60` s |
+| jti | random UUID per mint |
+| optional | `name`, `scope` (default `listen talk sos map calls`, `TALKGROUP_EMBED_SCOPE`), `talkgroups` (`TALKGROUP_EMBED_TALKGROUPS`, comma list), `origin` (`https://<iss>`) |
 
-Delivery: the panel iframe is opened at `TALKGROUP_PANEL_URL#token=<jwt>` (fragment, so it never reaches a
-server log or Referer). Before expiry the host page posts `{ type: 'talkgroup.embed-token', token }` to the
-iframe with the target origin pinned to the panel origin. The iframe asks for `microphone; autoplay`.
+Panel: `<talkgroup-panel tenant host token-url>` from `TALKGROUP_PANEL_SCRIPT` (default
+`https://ptt.talkgroup.tech/embed/talkgroup-panel.js`). `token-url` is our session-authenticated, same-origin-only POST
+endpoint returning `{"token"}`; the panel calls it about a minute before its 900 s session ends. Off until a key and kid are set.
 
-Off unless both `TALKGROUP_EMBED_SECRET` and `TALKGROUP_PANEL_URL` are set.
+### Key pair and registration (not done by these PRs)
 
-**Needs from PoC Radio:** the panel URL, whether HS256 with a shared secret is acceptable (or an asymmetric key /
-token-exchange endpoint instead), claim names, how `tg_tenant` maps to its tenants, and the `frame-ancestors`
-it will allow (search.wispayr.online, drones.wispayr.online).
+```sh
+node scripts/talkgroup-embed-keygen.mjs search-2026-12 /srv/search-surface/server/talkgroup-embed.key.pem   # search (pmsvc-readable, 0600)
+node scripts/talkgroup-embed-keygen.mjs drones-2026-12 /etc/drones-admin/talkgroup-embed.key.pem            # drones
+```
+The script writes the private key (0600, refuses to overwrite) and prints only the public host-registration JSON
+(issuer, origins, `keys:[{kid,jwk}]`, scopes, `maxRole: dispatcher`, `provision: false`) for a talkgroup tenant admin to
+`POST /api/v1/admin/tenants/:id/embed-hosts`. Then each host user is linked to a **dedicated** talkgroup user via
+`PUT …/embed-hosts/:hostId/links` (not the person's own console login: they would fight over one audio connection).
+Rotate by registering a new kid first, then removing the old one.
 
 ## 2. Account links (shared login foundation)
 
@@ -52,8 +55,11 @@ ACCOUNT_LINK_SECRET=        # >= 32 chars, same value on search-api and drones-a
 PEER_URL_SEARCH=https://search.wispayr.online
 PEER_URL_DRONES=https://drones.wispayr.online
 PEER_URL_TALKGROUP=         # empty until PoC Radio publishes it
-TALKGROUP_EMBED_SECRET=     # >= 32 chars, shared with talkgroup only
-TALKGROUP_PANEL_URL=        # e.g. https://ptt.talkgroup.tech/embed (from PoC Radio)
-TALKGROUP_EMBED_TTL_S=300   # <= 300
+TALKGROUP_EMBED_KEY_FILE=   # Ed25519 PKCS#8 PEM path (scripts/talkgroup-embed-keygen.mjs)
+TALKGROUP_EMBED_KID=        # e.g. search-2026-12 / drones-2026-12
+TALKGROUP_EMBED_ISSUER=     # default: this host id
+TALKGROUP_EMBED_SCOPE=listen talk sos map calls
+TALKGROUP_EMBED_TALKGROUPS= # optional comma list
+TALKGROUP_PANEL_SCRIPT=https://ptt.talkgroup.tech/embed/talkgroup-panel.js
 ZELLO_PANEL=1               # search only: set 0 to retire the Zello tab once talkgroup is proven
 ```
