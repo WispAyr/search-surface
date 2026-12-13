@@ -18,7 +18,7 @@
 
 const express = require('express');
 const crypto = require('crypto');
-const { settings } = require('../auth-db');
+const { settings, tenants } = require('../auth-db');
 const { requireTenant, requireRole } = require('../tenant-middleware');
 
 const router = express.Router();
@@ -53,6 +53,24 @@ function maskKey(pem) {
   if (lines.length < 2) return '***';
   return `${lines[0]}\n…${lines.length - 2} lines…\n${lines[lines.length - 1]}`;
 }
+
+// ── Per-organisation switch ──
+// GET is open to any member (the UI needs it to hide the tab); PUT is owner only. Switching off keeps the stored config
+// (nothing is deleted) but every other Zello endpoint refuses with 403 until it is switched back on.
+router.get('/enabled', requireTenant, (req, res) => {
+  res.json({ enabled: tenants.zelloEnabled(req.tenant.id), global_off: process.env.ZELLO_PANEL === '0' });
+});
+router.put('/enabled', requireTenant, requireRole('owner'), (req, res) => {
+  const on = req.body?.enabled;
+  if (typeof on !== 'boolean') return res.status(400).json({ error: 'enabled (boolean) required' });
+  if (on && process.env.ZELLO_PANEL === '0') return res.status(409).json({ error: 'Zello is switched off for this whole server' });
+  res.json({ enabled: tenants.setZelloEnabled(req.tenant.id, on) });
+});
+function requireZello(req, res, next) {
+  if (!tenants.zelloEnabled(req.tenant.id)) return res.status(403).json({ error: 'Zello is switched off for this organisation' });
+  next();
+}
+router.use(requireTenant, requireZello);
 
 // ── GET current config (never leaks the raw key) ──
 router.get('/settings', requireTenant, (req, res) => {

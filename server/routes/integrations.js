@@ -19,7 +19,7 @@
 
 const express = require('express');
 const axios = require('axios');
-const { settings } = require('../auth-db');
+const { settings, tenants } = require('../auth-db');
 const { routing } = require('../search-db');
 const { requireTenant, requireRole } = require('../tenant-middleware');
 
@@ -62,7 +62,7 @@ router.get('/', requireTenant, (req, res) => {
     };
   });
   const zelloCfg = settings.getJson(req.tenant.id, 'zello.config');
-  integrations.push({
+  if (tenants.zelloEnabled(req.tenant.id)) integrations.push({
     name: 'zello',
     display_name: 'Zello',
     configured: Boolean(zelloCfg),

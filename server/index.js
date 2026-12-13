@@ -54,6 +54,10 @@ app.use('/api/preferences', preferencesRoutes);
 // ── Internal API for dispatch gateway (shared-secret, not tenant-scoped) ──
 // nginx MUST block /api/internal/* from public reach.
 app.use('/api/internal', internalRoutes);
+// Shared login foundation + talkgroup panel (additive; see server/lib/account-links.js)
+const { accountLinks: accountLinkRoutes, talkgroup: talkgroupRoutes } = require('./routes/account-links');
+app.use('/api/account-links', accountLinkRoutes);
+app.use('/api/talkgroup', talkgroupRoutes);
 
 // ── TTL cache for upstream proxies (mirrors prism-surface) ──
 const proxyCache = new Map();

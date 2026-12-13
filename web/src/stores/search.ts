@@ -73,7 +73,7 @@ interface SearchState {
   /** [lat, lon, zoom] the map should fly to; cleared once consumed. */
   airFocus: [number, number, number] | null;
   setAirFocus: (f: [number, number, number] | null) => void;
-  rightPanel: "zones" | "residual" | "air" | "datums" | "timeline" | "reports" | "comms" | "teams" | "conditions" | "audit" | "sar" | "zello" | "drone";
+  rightPanel: "zones" | "residual" | "air" | "datums" | "timeline" | "reports" | "comms" | "teams" | "conditions" | "audit" | "sar" | "zello" | "drone" | "talkgroup";
   // ── SAR Tools (subject profile + rings + isochrones + hazards) ──
   showSarTools: boolean;
   subjectProfileId: string | null; // e.g. 'dementia', 'child_7_9', 'dog'
