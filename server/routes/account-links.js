@@ -5,7 +5,7 @@ const express = require('express');
 const { db } = require('../db');
 const { requireTenant } = require('../tenant-middleware');
 const { makeAccountLinks } = require('../lib/account-links');
-const { embedConfig, mintEmbedToken } = require('../lib/talkgroup-embed');
+const { embedConfig, mintEmbedToken, sameOrigin } = require('../lib/talkgroup-embed');
 
 const links = makeAccountLinks(db, { appId: 'search' });
 const who = (req) => ({ tenant_id: req.tenant.id, tenant_slug: req.tenant.slug, user_id: req.tenant.user_id, email: req.tenant.email });
@@ -36,16 +36,20 @@ accountLinks.delete('/:id', (req, res) => {
 
 const talkgroup = express.Router();
 talkgroup.use(noStore, requireTenant);
+// Talkgroup tenant for this person: their ACTIVE talkgroup account link, else our own slug (the shared tenant key).
+const tgTenant = (req, link) => (link && link.peer_tenant_key) || req.tenant.slug;
 talkgroup.get('/config', (req, res) => {
   const cfg = embedConfig();
   const link = links.activeLink(who(req), 'talkgroup');
-  res.json({ enabled: cfg.enabled, panel_origin: cfg.panelOrigin, zello_enabled: cfg.zelloEnabled,
+  res.json({ enabled: cfg.enabled, panel_script: cfg.panelScript, host: cfg.issuer, tenant: tgTenant(req, link), zello_enabled: cfg.zelloEnabled,
     link: link ? { status: link.status, tenant: link.peer_tenant_key } : null });
 });
+// The panel's token-url (contract: POST, cookies, returns {"token"}). Session-authenticated, same-origin only, fast.
 talkgroup.post('/embed-token', (req, res) => {
+  if (!sameOrigin(req)) return res.status(403).json({ error: 'cross-origin request refused' });
   try {
-    const out = mintEmbedToken(req.tenant, { link: links.activeLink(who(req), 'talkgroup'), operationId: req.body?.operation_id || null });
-    res.json({ token: out.token, expires_at: out.expires_at, panel_url: out.panel_url });
+    const out = mintEmbedToken({ id: req.tenant.user_id, name: req.tenant.display_name || null }, { tenant: tgTenant(req, links.activeLink(who(req), 'talkgroup')) });
+    res.json({ token: out.token, expires_at: out.expires_at });
   } catch (e) { fail(res, e); }
 });
 

@@ -1,13 +1,12 @@
 "use client";
 
-// Talkgroup panel slot. talkgroup.tech (PoC Radio) serves the actual panel; this only fetches a
-// short-lived embed token from our own API (PROVISIONAL contract, server/lib/talkgroup-embed.js)
-// and hands it to the iframe in the URL FRAGMENT, so it never reaches a server log or Referer.
-// The token is refreshed before it expires by re-posting it to the iframe (postMessage, target
-// origin pinned to the panel origin). Off (with a plain notice) until the server is configured.
-import { useCallback, useEffect, useRef, useState } from "react";
+// Talkgroup panel slot: the <talkgroup-panel> web component from talkgroup.tech (WispAyr/poc-radio
+// docs/embed-token-contract.md §6). The component calls our token-url (POST, cookies) for a 60 s EdDSA
+// embed token whenever it needs one, about a minute before its 900 s session ends, so nothing here
+// holds or refreshes a token. Off (with a plain notice) until the server has a signing key configured.
+import { createElement, useEffect, useState } from "react";
 
-type Cfg = { enabled: boolean; panel_origin: string | null; zello_enabled: boolean; link: { status: string; tenant: string | null } | null };
+type Cfg = { enabled: boolean; panel_script: string; host: string; tenant: string; zello_enabled: boolean; link: { status: string; tenant: string | null } | null };
 
 export function useTalkgroupConfig() {
   const [cfg, setCfg] = useState<Cfg | null>(null);
@@ -22,41 +21,27 @@ export function useTalkgroupConfig() {
   return cfg;
 }
 
-async function fetchToken(operationId?: string) {
-  const r = await fetch("/api/talkgroup/embed-token", {
-    method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ operation_id: operationId || null }),
-  });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "embed token refused");
-  return (await r.json()) as { token: string; expires_at: string; panel_url: string };
+const loaded = new Map<string, Promise<void>>();
+function loadScript(src: string) {
+  if (!loaded.has(src)) {
+    loaded.set(src, new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src; s.async = true; s.onload = () => resolve(); s.onerror = () => { loaded.delete(src); reject(new Error("talkgroup panel script failed to load")); };
+      document.head.appendChild(s);
+    }));
+  }
+  return loaded.get(src)!;
 }
 
-export function TalkgroupPanel({ operationId }: { operationId?: string }) {
+export function TalkgroupPanel(_props: { operationId?: string }) {
   const cfg = useTalkgroupConfig();
-  const frame = useRef<HTMLIFrameElement | null>(null);
-  const [src, setSrc] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const t = await fetchToken(operationId);
-      setSrc((prev) => prev ?? t.panel_url + "#token=" + encodeURIComponent(t.token));
-      if (frame.current?.contentWindow && cfg?.panel_origin) {
-        frame.current.contentWindow.postMessage({ type: "talkgroup.embed-token", token: t.token }, cfg.panel_origin);
-      }
-      setError(null);
-      const ms = Math.max(30_000, new Date(t.expires_at).getTime() - Date.now() - 60_000);
-      return ms;
-    } catch (e: any) { setError(e.message || "talkgroup panel unavailable"); return 60_000; }
-  }, [operationId, cfg?.panel_origin]);
 
   useEffect(() => {
     if (!cfg?.enabled) return;
-    let timer: ReturnType<typeof setTimeout> | null = null; let alive = true;
-    const tick = async () => { const ms = await load(); if (alive) timer = setTimeout(tick, ms); };
-    tick();
-    return () => { alive = false; if (timer) clearTimeout(timer); };
-  }, [cfg?.enabled, load]);
+    loadScript(cfg.panel_script).then(() => setReady(true), (e) => setError(e.message));
+  }, [cfg?.enabled, cfg?.panel_script]);
 
   if (!cfg) return <div className="p-4 text-sm text-fg-4">Talkgroup: checking…</div>;
   if (!cfg.enabled) return <div className="p-4 text-sm text-fg-4">Talkgroup panel is not switched on for this server yet.</div>;
@@ -64,15 +49,11 @@ export function TalkgroupPanel({ operationId }: { operationId?: string }) {
     <div className="flex flex-col h-full min-h-[420px]">
       {!cfg.link && (
         <div className="px-3 py-2 text-xs text-fg-4 border-b border-surface-700">
-          Your talkgroup account isn't linked yet. <a className="text-accent underline" href="/account/link">Link accounts</a>
+          Talkgroup account not linked here yet; using organisation <b>{cfg.tenant}</b>. <a className="text-accent underline" href="/account/link">Linked accounts</a>
         </div>
       )}
       {error && <div className="px-3 py-2 text-xs text-red-400">{error}</div>}
-      {src && (
-        <iframe ref={frame} src={src} title="Talkgroup" className="flex-1 w-full border-0"
-          allow="microphone; autoplay" referrerPolicy="no-referrer"
-          sandbox="allow-scripts allow-same-origin allow-forms allow-popups" />
-      )}
+      {ready && createElement("talkgroup-panel", { tenant: cfg.tenant, host: cfg.host, "token-url": "/api/talkgroup/embed-token", style: { display: "block", flex: 1, minHeight: 420 } })}
     </div>
   );
 }
