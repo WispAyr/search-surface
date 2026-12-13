@@ -3,6 +3,7 @@
 'use strict';
 const express = require('express');
 const { db } = require('../db');
+const { tenants } = require('../auth-db');
 const { requireTenant } = require('../tenant-middleware');
 const { makeAccountLinks } = require('../lib/account-links');
 const { embedConfig, mintEmbedToken, sameOrigin } = require('../lib/talkgroup-embed');
@@ -41,7 +42,7 @@ const tgTenant = (req, link) => (link && link.peer_tenant_key) || req.tenant.slu
 talkgroup.get('/config', (req, res) => {
   const cfg = embedConfig();
   const link = links.activeLink(who(req), 'talkgroup');
-  res.json({ enabled: cfg.enabled, panel_script: cfg.panelScript, host: cfg.issuer, tenant: tgTenant(req, link), zello_enabled: cfg.zelloEnabled,
+  res.json({ enabled: cfg.enabled, panel_script: cfg.panelScript, host: cfg.issuer, tenant: tgTenant(req, link), zello_enabled: tenants.zelloEnabled(req.tenant.id),
     link: link ? { status: link.status, tenant: link.peer_tenant_key } : null });
 });
 // The panel's token-url (contract: POST, cookies, returns {"token"}). Session-authenticated, same-origin only, fast.

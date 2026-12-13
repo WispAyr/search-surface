@@ -61,5 +61,5 @@ TALKGROUP_EMBED_ISSUER=     # default: this host id
 TALKGROUP_EMBED_SCOPE=listen talk sos map calls
 TALKGROUP_EMBED_TALKGROUPS= # optional comma list
 TALKGROUP_PANEL_SCRIPT=https://ptt.talkgroup.tech/embed/talkgroup-panel.js
-ZELLO_PANEL=1               # search only: set 0 to retire the Zello tab once talkgroup is proven
+ZELLO_PANEL=1               # search only: global kill switch (0 = Zello off everywhere). Per organisation: owner toggle in Settings (tenants.zello_enabled)
 ```
