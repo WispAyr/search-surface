@@ -22,6 +22,7 @@
     "@turf/line-slice-along": "^7.3.4",
     "@turf/square-grid": "^7.3.4",
     "dom-to-image-more": "^3.7.2",
+    "hls.js": "^1.7.5",
     "leaflet": "^1.9.4",
     "lucide-react": "latest",
     "maplibre-gl": "^5.23.0",
