@@ -50,6 +50,8 @@ function SettingsInner() {
           )}
         </section>
 
+        <TalkgroupIncidentsSwitch />
+
         <ZelloSwitch />
 
         <IntegrationsSettings />
@@ -75,6 +77,58 @@ function SettingsInner() {
         )}
       </div>
     </div>
+  );
+}
+
+// ── Per-incident talkgroups: owner-only switch ──
+// On: every new operation gets its own talkgroup (owned by the operator who created it), renamed with the operation and
+// archived (never deleted) when it is closed. Also needs the server-wide switch (TALKGROUP_INCIDENTS) to be on.
+function TalkgroupIncidentsSwitch() {
+  const { user } = useAuth();
+  const isOwner = user?.role === "owner";
+  const [state, setState] = useState<{ enabled: boolean; global_on: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    fetch("/api/talkgroup/incidents-enabled", { credentials: "include" })
+      .then((r) => r.json())
+      .then((d) => setState({ enabled: Boolean(d.enabled), global_on: Boolean(d.global_on) }))
+      .catch(() => setErr("Failed to load talkgroup setting"));
+  }, []);
+  const toggle = async () => {
+    if (!state) return;
+    setBusy(true); setErr(null);
+    try {
+      const r = await fetch("/api/talkgroup/incidents-enabled", { method: "PUT", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !state.enabled }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "Failed");
+      setState({ ...state, enabled: Boolean(d.enabled), global_on: Boolean(d.global_on) });
+    } catch (e) { setErr(e instanceof Error ? e.message : "Failed"); } finally { setBusy(false); }
+  };
+  return (
+    <section className="bg-surface-800 border border-surface-700 rounded-lg p-5">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 mb-1 text-fg-2">
+            <Radio size={16} className="text-accent" />
+            <h2 className="text-sm font-semibold uppercase tracking-wide">Talkgroup per operation</h2>
+          </div>
+          <p className="text-xs text-fg-4">
+            {state?.enabled ? "On: each new operation gets its own talkgroup under the operator's talkgroup login. It is renamed with the operation and archived, never deleted, when the operation closes." : "Off: operations use the general talkgroup panel."}
+            {state?.enabled && !state.global_on ? " (Switched off for the whole server at the moment, so nothing is created yet.)" : ""}
+          </p>
+          {err && <p className="text-xs text-red-400 mt-1">{err}</p>}
+        </div>
+        {state && (isOwner ? (
+          <button onClick={toggle} disabled={busy} role="switch" aria-checked={state.enabled}
+            className={"px-3 py-1.5 text-xs rounded transition disabled:opacity-50 " + (state.enabled ? "bg-accent text-black hover:bg-accent/80" : "bg-surface-700 hover:bg-surface-600")}>
+            {state.enabled ? "On — switch off" : "Off — switch on"}
+          </button>
+        ) : (
+          <span className="text-xs text-fg-3">{state.enabled ? "On" : "Off"}</span>
+        ))}
+      </div>
+    </section>
   );
 }
 

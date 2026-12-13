@@ -301,6 +301,9 @@ for (const col of [
   try { db.exec(`ALTER TABLE search_operations ADD COLUMN ${col}`); } catch { /* already present */ }
 }
 
+// Per-incident talkgroups: state columns on the operation + the retry queue (see lib/talkgroup-incidents.js).
+require('./lib/talkgroup-incidents').ensureSchema(db);
+
 // ── Per-team members (sub-token identity) ──
 // One team QR is still the entry point; when a field device opens /field/:token
 // we mint a sub-token bound to a named member on that device. Reports and

@@ -64,7 +64,7 @@ function embedConfig(env = process.env) {
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 
 /** user = { id, name? }; tenant = talkgroup tenant slug. Returns { token, expires_at, claims } (claims are safe to inspect; no key). */
-function mintEmbedToken(user, { tenant, env = process.env, now = Date.now() } = {}) {
+function mintEmbedToken(user, { tenant, env = process.env, now = Date.now(), talkgroups = null } = {}) {
   const cfg = embedConfig(env);
   if (!cfg.enabled) throw Object.assign(new Error('talkgroup embed is not configured'), { status: 503 });
   if (!tenant || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(tenant)) throw Object.assign(new Error('no talkgroup tenant'), { status: 409 });
@@ -73,7 +73,7 @@ function mintEmbedToken(user, { tenant, env = process.env, now = Date.now() } = 
     iss: cfg.issuer, aud: AUDIENCE, sub: String(user.id).slice(0, 128), tenant,
     ...(user.name ? { name: String(user.name).slice(0, 80) } : {}),
     scope: cfg.scope,
-    ...(cfg.talkgroups ? { talkgroups: cfg.talkgroups } : {}),
+    ...(talkgroups && talkgroups.length ? { talkgroups: [...new Set([...talkgroups, ...(cfg.talkgroups || [])])] } : cfg.talkgroups ? { talkgroups: cfg.talkgroups } : {}),
     origin: cfg.origin,
     iat, exp: iat + cfg.ttl, jti: crypto.randomUUID(),
   };
@@ -83,6 +83,22 @@ function mintEmbedToken(user, { tenant, env = process.env, now = Date.now() } = 
   return { token: head + '.' + body + '.' + sig, expires_at: new Date(claims.exp * 1000).toISOString(), claims };
 }
 
+/**
+ * Server-to-server token for poc-radio's incident-talkgroup API (docs/embed-incident-talkgroups.md): same key, kid, iss, aud and
+ * <= 60 s TTL as a panel token, scope "talkgroups:manage", sub = the calling service (audited), single-use jti. Sent as
+ * "Authorization: Bearer"; mint a fresh one for EVERY request and never log it. Returns the compact JWT string only.
+ */
+function mintHostToken({ tenant, sub = 'search-service', env = process.env, now = Date.now() } = {}) {
+  const cfg = embedConfig(env);
+  if (!cfg.enabled) throw Object.assign(new Error('talkgroup embed is not configured'), { status: 503 });
+  if (!tenant || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(tenant)) throw Object.assign(new Error('no talkgroup tenant'), { status: 409 });
+  const iat = Math.floor(now / 1000);
+  const claims = { iss: cfg.issuer, aud: AUDIENCE, sub: String(sub).slice(0, 128), tenant, scope: 'talkgroups:manage', iat, exp: iat + cfg.ttl, jti: crypto.randomUUID() };
+  const head = b64({ alg: 'EdDSA', typ: 'JWT', kid: cfg.kid });
+  const body = b64(claims);
+  return head + '.' + body + '.' + crypto.sign(null, Buffer.from(head + '.' + body), cfg.key).toString('base64url');
+}
+
 /** CSRF guard for the mint endpoint: a cross-site POST carries a foreign Origin. Same-origin or no Origin header passes. */
 function sameOrigin(req) {
   const o = req.headers.origin;
@@ -90,4 +106,4 @@ function sameOrigin(req) {
   try { const host = req.headers['x-forwarded-host'] || req.headers.host; return new URL(o).host === String(host).split(',')[0].trim(); } catch { return false; }
 }
 
-module.exports = { AUDIENCE, MAX_TTL_S, DEFAULT_SCOPE, embedConfig, mintEmbedToken, sameOrigin };
+module.exports = { AUDIENCE, MAX_TTL_S, DEFAULT_SCOPE, embedConfig, mintEmbedToken, mintHostToken, sameOrigin };
