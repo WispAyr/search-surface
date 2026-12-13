@@ -61,6 +61,8 @@ app.use('/api/talkgroup', talkgroupRoutes);
 // search.<tenant>.ops → Crosspoint (off unless CROSSPOINT_SEARCH_OPS=1; per-tenant allowlist + owner consent)
 app.use('/api/crosspoint', require('./routes/crosspoint'));
 require('./lib/crosspoint-search-ops').startFromEnv(require('./db').db);
+// per-incident talkgroups: retry queue runner (no-op unless TALKGROUP_INCIDENTS=1)
+require('./routes/account-links').incidents.start();
 
 // ── TTL cache for upstream proxies (mirrors prism-surface) ──
 const proxyCache = new Map();

@@ -80,6 +80,9 @@ try {
   db.exec(`UPDATE tenants SET zello_enabled = 1 WHERE id IN (SELECT tenant_id FROM tenant_settings WHERE key = 'zello.config')`);
 } catch { /* already present */ }
 
+// Per-organisation switch for per-incident talkgroups (default OFF; also needs env TALKGROUP_INCIDENTS=1).
+try { db.exec(`ALTER TABLE tenants ADD COLUMN talkgroup_incidents INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
+
 function nowIso() { return new Date().toISOString(); }
 function uuid() { return crypto.randomUUID(); }
 function token(bytes = 32) { return crypto.randomBytes(bytes).toString('hex'); }
@@ -114,6 +117,13 @@ const tenants = {
     if (env.ZELLO_PANEL === '0') return false;
     const row = db.prepare('SELECT zello_enabled FROM tenants WHERE id = ?').get(id);
     return Boolean(row && row.zello_enabled === 1);
+  },
+  talkgroupIncidents(id) {
+    return db.prepare('SELECT talkgroup_incidents AS v FROM tenants WHERE id = ?').get(id)?.v === 1;
+  },
+  setTalkgroupIncidents(id, on) {
+    db.prepare('UPDATE tenants SET talkgroup_incidents = ? WHERE id = ?').run(on ? 1 : 0, id);
+    return this.talkgroupIncidents(id);
   },
   setZelloEnabled(id, on) {
     db.prepare('UPDATE tenants SET zello_enabled = ? WHERE id = ?').run(on ? 1 : 0, id);

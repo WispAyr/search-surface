@@ -3,6 +3,7 @@ const { operations, zones, teams, members, reports, comms, datums, audit, shareT
 const searchHelpers = require('../search-helpers');
 const { isValidPlatform } = require('../lib/capabilities');
 const { attachTenant, requireTenant } = require('../tenant-middleware');
+const { incidents } = require('./account-links'); // per-incident talkgroups: hooks never throw and never block
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -191,6 +192,7 @@ router.post('/operations', requireSearchAdmin, (req, res) => {
   if (!name || !type) return res.status(400).json({ error: 'name and type are required' });
   const op = operations.create({ ...req.body, tenant_id: req.tenant.id, created_by: req.tenant.email });
   broadcast(op.id, { type: 'operation_updated', data: op });
+  incidents.onCreated(op, { user_id: req.tenant.user_id, email: req.tenant.email });
   res.status(201).json(op);
 });
 
@@ -202,14 +204,18 @@ router.get('/operations/:id', requireTenant, (req, res) => {
 
 router.patch('/operations/:id', requireSearchAdmin, (req, res) => {
   if (!guardOperationId(req, res, req.params.id)) return;
+  const before = operations.get(req.params.id, req.tenant.id);
   const op = operations.update(req.params.id, req.body);
   if (!op) return res.status(404).json({ error: 'Operation not found' });
   broadcast(op.id, { type: 'operation_updated', data: { id: op.id, status: op.status, name: op.name } });
+  if (before && op.name !== before.name) incidents.onRenamed(op);
+  if (before && before.status !== op.status && (op.status === 'completed' || op.status === 'stood_down')) incidents.onClosed(op);
   res.json(op);
 });
 
 router.delete('/operations/:id', requireSearchAdmin, (req, res) => {
   if (!guardOperationId(req, res, req.params.id)) return;
+  incidents.onDeleting({ id: req.params.id }); // archive (never delete) the incident talkgroup; queued, survives the row
   const removed = operations.remove(req.params.id);
   if (!removed) return res.status(404).json({ error: 'Operation not found' });
   broadcast(req.params.id, { type: 'operation_deleted', data: { id: req.params.id } });
