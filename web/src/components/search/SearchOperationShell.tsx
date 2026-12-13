@@ -24,6 +24,7 @@ import { SubjectTimeline } from "./SubjectTimeline";
 import { AlarmBar } from "./AlarmBar";
 import { ConditionsStrip } from "./ConditionsStrip";
 import { ZelloPanel } from "../ZelloPanel";
+import { TalkgroupPanel, useTalkgroupConfig } from "../TalkgroupPanel";
 import { MapLayerPanel } from "./MapLayerPanel";
 import { StreetLens } from "./StreetLens";
 import { PanelRightOpen, Map as MapIcon, Layers, Box, ChevronRight, ChevronLeft } from "lucide-react";
@@ -41,6 +42,8 @@ interface SearchOperationShellProps {
 
 export function SearchOperationShell({ operationId }: SearchOperationShellProps) {
   const router = useRouter();
+  // Talkgroup replaces the Zello tab; Zello stays behind ZELLO_PANEL (server env, default on) until proven.
+  const talkgroupCfg = useTalkgroupConfig();
   const {
     activeOperation,
     activeOperationLoading,
@@ -248,7 +251,7 @@ export function SearchOperationShell({ operationId }: SearchOperationShellProps)
             >
               <MapIcon size={14} />
             </button>
-            {(["zones", "residual", "air", "datums", "timeline", "sar", "reports", "comms", "zello", "teams", "conditions", "audit"] as const).map((tab) => (
+            {(["zones", "residual", "air", "datums", "timeline", "sar", "reports", "comms", "talkgroup", "zello", "teams", "conditions", "audit"] as const).filter((tab) => tab !== "zello" || talkgroupCfg?.zello_enabled !== false).map((tab) => (
               <button
                 key={tab}
                 onClick={() => setRightPanel(tab)}
@@ -273,7 +276,8 @@ export function SearchOperationShell({ operationId }: SearchOperationShellProps)
             {rightPanel === "sar" && <SarToolsPanel operation={op} />}
             {rightPanel === "reports" && <ReportsPanel operationId={op.id} />}
             {rightPanel === "comms" && <CommsLog operationId={op.id} />}
-            {rightPanel === "zello" && <ZelloPanel operationId={op.id} persistToLog />}
+            {rightPanel === "talkgroup" && <TalkgroupPanel operationId={op.id} />}
+            {rightPanel === "zello" && talkgroupCfg?.zello_enabled !== false && <ZelloPanel operationId={op.id} persistToLog />}
             {rightPanel === "teams" && <TeamTracker operation={op} onRefresh={refresh} />}
             {rightPanel === "conditions" && <SearchConditions operation={op} />}
             {rightPanel === "audit" && <AuditPanel operationId={op.id} />}

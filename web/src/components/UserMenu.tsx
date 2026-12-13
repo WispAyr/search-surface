@@ -64,6 +64,14 @@ export function UserMenu() {
               Members
             </Link>
           )}
+          <Link
+            href="/account/link"
+            onClick={() => setOpen(false)}
+            className="flex items-center gap-2 px-3 py-2 hover:bg-surface-700 text-fg-2 hover:text-fg-1"
+          >
+            <User size={14} />
+            Linked accounts
+          </Link>
           {user.is_platform_admin && (
             <Link
               href="/admin"
