@@ -9,6 +9,7 @@ const path = require('path');
 const axios = require('axios').default || require('axios');
 
 const searchRoutes = require('./routes/search');
+const airRoutes = require('./routes/air');
 const searchHelperRoutes = require('./search-helpers');
 const authRoutes = require('./auth-routes');
 const adminRoutes = require('./admin-routes');
@@ -16,6 +17,8 @@ const zelloRoutes = require('./routes/zello');
 const integrationsRoutes = require('./routes/integrations');
 const preferencesRoutes = require('./routes/preferences');
 const { router: internalRoutes } = require('./routes/internal');
+const droneMissionRoutes = require('./routes/drone-missions');
+const droneAssignmentRoutes = require('./routes/drone-assignments');
 
 const app = express();
 const PORT = process.env.API_PORT || 4078;
@@ -123,9 +126,14 @@ app.use('/api/prism', async (req, res) => {
   }
 });
 
+// ── Drone mission planner (DJI WPML KMZ / Litchi / KML / GPX) ──
+app.use('/api/search/drone', droneMissionRoutes);
+// ── Drone assignment + live feed (drones-admin, server-side proxy) ──
+app.use('/api/search/drone-ops', droneAssignmentRoutes);
 // ── Search helpers (geocode, OSM, LPB, airspace) — must come first ──
 app.use('/api/search', searchHelperRoutes);
 // ── Search operations (zones, teams, reports, comms, SITREP, field) ──
+app.use('/api/search/air', airRoutes);
 app.use('/api/search', searchRoutes);
 
 app.listen(PORT, () => {
