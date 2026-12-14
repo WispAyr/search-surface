@@ -6,7 +6,7 @@ import { Plane, Download, Trash2, Loader2, AlertTriangle, Info, Save, MousePoint
 import type { SearchOperation } from "@/types/search";
 import { droneApi, useDroneMissionStore, fmtDuration, partColour, type MissionType, type PlanRequest } from "@/lib/droneMissions";
 import { useDroneFleetStore } from "@/lib/droneFleet";
-import { DroneBlocks, DroneSplitSummary, DronePlayback } from "./DroneMissionSafety";
+import { DroneBlocks, DroneSplitSummary, DronePlayback, DroneDataSources } from "./DroneMissionSafety";
 
 const TYPES: { id: MissionType; label: string; desc: string; needs: "area" | "line" | "point" | "points" }[] = [
   { id: "grid", label: "Mapping grid", desc: "Lawnmower over an area — orthomosaic / systematic search", needs: "area" },
@@ -196,6 +196,7 @@ export function DroneMissionPanel({ operation }: { operation: SearchOperation })
           </div>
           <div className="text-[10px] text-fg-4">Terrain: {plan.terrain.available ? plan.terrain.source + " · ground " + plan.terrain.minGroundM + "–" + plan.terrain.maxGroundM + " m, take-off " + plan.terrain.takeoffGroundM + " m" : "flat assumption"}</div>
           <DroneBlocks plan={plan} reason={overrideReason} setReason={setOverrideReason} />
+          <DroneDataSources plan={plan} />
           <DronePlayback plan={plan} />
           <label className="flex items-center gap-2 text-[10px] text-fg-4"><input type="checkbox" checked={st.showSwath} onChange={(e) => st.setShowSwath(e.target.checked)} /> Show camera footprint (gaps between strips = not covered)</label>
           <DroneSplitSummary plan={plan} disabled={exportLocked} onDroneExport={(k) => run((r) => droneApi.downloadUnsaved(r, "kmz-drone", undefined, { drone: k, ...exportExtra() }))} />

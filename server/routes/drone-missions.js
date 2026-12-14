@@ -18,6 +18,7 @@ const { CAMERAS, AIRFRAMES } = require('../drone/camera');
 const { buildKmz, validateKmz } = require('../drone/wpml');
 const { toLitchiCsv, toKml, toGpx } = require('../drone/exporters');
 const { checkAirspace } = require('../drone/airspace');
+const xp = require('../drone/crosspoint');
 const elevation = require('../drone/elevation');
 const wind = require('../drone/wind');
 const { nearestAccess } = require('../drone/access');
@@ -47,12 +48,15 @@ function resolveInput(req, body) {
   return input;
 }
 
+const xpClient = xp.makeClient();
+
 async function buildPlan(req, body) {
   const type = String(body.type || 'grid');
   const input = resolveInput(req, body);
   const plan = await planMission(type, input, body.params || {}, {
     elevation: (pts) => elevation.elevations(pts), elevationSource: elevation.SOURCE,
-    wind: process.env.DRONE_WIND_OFF ? null : (lon, lat, h) => wind.forecast(lon, lat, h),
+    // Wind: Crosspoint (METAR/TAF) first; Open-Meteo only as a visible fallback.
+    wind: process.env.DRONE_WIND_OFF ? null : (process.env.DRONE_CROSSPOINT_OFF ? (lon, lat, h) => wind.forecast(lon, lat, h) : xp.windProvider(xpClient, (lon, lat, h) => wind.forecast(lon, lat, h))),
     access: process.env.DRONE_ACCESS_OFF ? null : (ll, r) => nearestAccess(ll, r),
   });
   const air = checkAirspace(plan);
@@ -61,6 +65,8 @@ async function buildPlan(req, body) {
   plan.warnings.push(...air.warnings);
   plan.blocks = [...(plan.blocks || []), ...air.blocks];
   plan.blocked = plan.blocks.length > 0;
+  // Crosspoint: warnings + NOTAMs, and the source/age of every input for the UI.
+  if (!process.env.DRONE_CROSSPOINT_OFF) await xp.applyExternal(plan, xpClient, air);
   return { plan, input };
 }
 
