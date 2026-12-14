@@ -12,6 +12,8 @@
 //                                       times (valid_from_utc/valid_to_utc) and shapes (geometry)
 // Every route carries the freshness fields fetched_at, source_issued_at, max_age_s and stale.
 const geo = require('./geo');
+const windLib = require('./wind');
+const localAir = require('./airspace');
 
 const BASE = () => (process.env.CROSSPOINT_PUBLIC_URL || 'http://127.0.0.1:47920').replace(/\/$/, '');
 const KT = 0.514444;
@@ -87,9 +89,9 @@ function makeClient({ fetchJson = defaultFetchJson, now = () => Date.now() } = {
   }
 
   // Freshness from Crosspoint's contract fields: stale flag first, then fetched_at vs max_age_s.
-  function freshness(body, t, fallbackMaxAgeS) {
+  function freshness(body, t, fallbackMaxAgeS, prefer) {
     const fetched = body.fetched_at || null;
-    const age = Number.isFinite(body.age_s) ? body.age_s : ageS(fetched, t);
+    const age = prefer === 'fetched' ? ageS(fetched, t) : Number.isFinite(body.age_s) ? body.age_s : ageS(fetched, t);
     const maxAge = Number.isFinite(body.max_age_s) ? body.max_age_s : fallbackMaxAgeS;
     let stale;
     if (typeof body.stale === 'boolean') stale = body.stale;
@@ -138,7 +140,55 @@ function makeClient({ fetchJson = defaultFetchJson, now = () => Date.now() } = {
     return { meta, hits };
   }
 
-  return { wind, warnings, notams, _get: get };
+  // Wind forecast at 10/80/120 m from Crosspoint, interpolated to flight height; worst hour from now to the end of the window.
+  async function windForecast(lon, lat, heightM = 60, windowH = 3) {
+    const t = now();
+    const { body } = await get('/wind/forecast?lat=' + lat.toFixed(5) + '&lon=' + lon.toFixed(5), 12000);
+    if (!body || body.available === false || !Array.isArray(body.hours) || !body.hours.length) throw new Error('Crosspoint /wind/forecast returned no forecast');
+    const fr = freshness(body, t, 3600, 'fetched');
+    if (fr.age_s != null && fr.age_s > fr.max_age_s) fr.stale = true; // source_issued_at is null: judge by fetched_at too
+    if (fr.stale) throw new Error('Crosspoint /wind/forecast is stale' + (fr.age_s != null ? ' (' + Math.round(fr.age_s / 60) + ' min old)' : ''));
+    const hours = body.hours.map((x) => ({ ...x, ms: Date.parse(String(x.t).length === 14 ? x.t + ':00Z' : x.t) })).filter((x) => Number.isFinite(x.ms));
+    let inWin = hours.filter((x) => x.ms + 3600e3 > t && x.ms <= t + windowH * 3600e3);
+    if (!inWin.length) { const past = hours.filter((x) => x.ms <= t); if (past.length) inWin = [past[past.length - 1]]; }
+    if (!inWin.length) throw new Error('Crosspoint /wind/forecast has no hours covering now');
+    const at = (x) => {
+      const s10 = x.wind_ms?.h10, s80 = x.wind_ms?.h80, s120 = x.wind_ms?.h120;
+      if (!Number.isFinite(s10)) return null;
+      const speed = windLib.interpHeight(heightM, s10, s80, s120);
+      const g10 = Number.isFinite(x.gust_ms?.h10) ? x.gust_ms.h10 : null;
+      const gust = g10 == null ? speed * LIMITS.gustFactor : s10 > 0.5 ? g10 * (speed / s10) : Math.max(g10, speed);
+      const d = x.dir_deg || {};
+      const dir = heightM >= 45 && Number.isFinite(d.h80) ? d.h80 : Number.isFinite(d.h10) ? d.h10 : d.h120;
+      return { speed, gust: Math.max(gust, speed), dir, g10, t: x.t };
+    };
+    const vals = inWin.map(at).filter((v) => v && Number.isFinite(v.dir));
+    if (!vals.length) throw new Error('Crosspoint /wind/forecast hours have no wind values');
+    const worst = vals.reduce((a, v) => (v.gust > a.gust || (v.gust === a.gust && v.speed > a.speed) ? v : a), vals[0]);
+    return {
+      speed_ms: worst.speed, gust_ms: worst.gust, from_deg: worst.dir, height_m: heightM,
+      source: 'Crosspoint wind forecast (/wind/forecast, ' + (body.model || 'model') + ') at 10/80/120 m, interpolated to ' + heightM + ' m, worst hour ' + worst.t + ' of the next ' + windowH + ' h',
+      at: fr.fetched_at, provider: 'crosspoint', age_s: fr.age_s, stale: false, fetched_at: fr.fetched_at,
+      note: 'Forecast wind at ' + heightM + ' m interpolated between the 10, 80 and 120 m levels (no power law). Gust only forecast at 10 m' + (worst.g10 == null ? '; none given, gust estimated at ' + LIMITS.gustFactor + '× the mean.' : ', scaled to ' + heightM + ' m by the same ratio as the mean wind.'),
+    };
+  }
+
+  // UK airspace (air.uk.airspace@1) in the route bbox. Throws when unavailable, stale or empty so the caller uses the local file visibly.
+  async function airspace(plan, points) {
+    const t = now();
+    const bb = routeBbox(plan, points);
+    const { body } = await get('/airspace/uk?bbox=' + bb.join(','), 15000);
+    if (!body || body.available === false || !Array.isArray(body.features)) throw new Error('Crosspoint /airspace/uk reports the airspace feed unavailable');
+    if (body.schema && body.schema !== 'air.uk.airspace@1') throw new Error('Crosspoint /airspace/uk schema ' + body.schema + ' not recognised');
+    const fr = freshness(body, t, 30 * 86400);
+    if (fr.stale) throw new Error('Crosspoint /airspace/uk is stale');
+    const to = Date.parse(body.effective_to);
+    if (Number.isFinite(to) && t >= to + 86400e3) throw new Error('Crosspoint airspace AIRAC cycle ' + (body.cycle || '?') + ' ended ' + body.effective_to + ' and has not been refreshed');
+    if (!body.features.length) throw new Error('Crosspoint /airspace/uk returned no zones for the route area');
+    return { body, fr, bbox: bb };
+  }
+
+  return { wind, windForecast, warnings, notams, airspace, _get: get };
 }
 
 // ── NOTAM parsing ──
@@ -322,14 +372,65 @@ function planPoints(plan) {
   return pts;
 }
 
-/** Wind provider for the planner: Crosspoint first, Open-Meteo second with the reason attached. */
+/**
+ * Wind provider for the planner.
+ *  1. Crosspoint /wind/forecast (10/80/120 m), interpolated to flight height, worst hour in the
+ *     mission window; combined with the fresh METAR/TAF check, keeping the higher values.
+ *  2. Fresh Crosspoint METAR/TAF scaled by the power law (visible fallback).
+ *  3. Open-Meteo direct (visible fallback).
+ */
 function windProvider(client, fallback) {
   return async (lon, lat, h) => {
-    try { return await client.wind(lon, lat, h); } catch (e) {
+    let fc = null, fcErr = null;
+    try { fc = await client.windForecast(lon, lat, h); } catch (e) { fcErr = String(e.message || e).slice(0, 160); }
+    let mt = null, mtErr = null;
+    try { mt = await client.wind(lon, lat, h); } catch (e) { mtErr = String(e.message || e).slice(0, 160); }
+    if (fc) {
+      if (!mt) return { ...fc, note: fc.note + ' METAR/TAF cross-check unavailable (' + mtErr + ').' };
+      const speed = Math.max(fc.speed_ms, mt.speed_ms), gust = Math.max(fc.gust_ms, mt.gust_ms, speed);
+      const higher = mt.gust_ms > fc.gust_ms || mt.speed_ms > fc.speed_ms;
+      return { ...fc, speed_ms: speed, gust_ms: gust, from_deg: fc.speed_ms >= mt.speed_ms ? fc.from_deg : mt.from_deg,
+        station: mt.station, surface_ms: mt.surface_ms,
+        note: fc.note + ' METAR/TAF check: ' + mt.speed_ms.toFixed(1) + ' m/s, gust ' + mt.gust_ms.toFixed(1) + ' m/s (' + mt.station + '). ' + (higher ? 'METAR/TAF is higher, so its values are used.' : 'Forecast is higher or equal, so its values are used.') };
+    }
+    if (mt) return { ...mt, provider: 'crosspoint-metar', fallback_reason: 'Crosspoint wind forecast unavailable (' + fcErr + '); using METAR/TAF scaled to flight height.' };
+    try {
       const w = await fallback(lon, lat, h);
-      return { ...w, provider: 'open-meteo', fallback_reason: String(e.message || e).slice(0, 200) };
+      return { ...w, provider: 'open-meteo', fallback_reason: 'Crosspoint wind forecast unavailable (' + fcErr + ') and METAR/TAF unavailable (' + mtErr + ')' };
+    } catch (e) {
+      throw new Error('Crosspoint wind forecast (' + fcErr + '), METAR/TAF (' + mtErr + ') and Open-Meteo (' + String(e.message || e).slice(0, 80) + ') all unavailable');
     }
   };
+}
+
+// Airspace kinds from air.uk.airspace@1. FRZ, RPZ, ATZ, restricted and prohibited block; danger warns.
+const FEED_BLOCK = new Set(['FRZ', 'FRZ_RPZ', 'ATZ', 'RESTRICTED', 'PROHIBITED']);
+const FT = 0.3048;
+function checkFeedAirspace(plan, fc, points) {
+  const route = routeGeometry(plan, points);
+  const topM = plan.terrain?.available ? (plan.terrain.maxGroundM || 0) + (plan.stats?.max_agl_m ?? 120) : null;
+  const hits = [];
+  for (const f of fc.features || []) {
+    const p = f.properties || {}, g = f.geometry;
+    if (!g) continue;
+    const lo = p.lower || {};
+    // Skip zones whose base is above the drone: flight levels, or AMSL bases above the highest ground + height.
+    if (lo.ref === 'FL' && (lo.fl ?? lo.ft / 100) >= 10) continue;
+    if (lo.ref === 'AMSL' && Number.isFinite(lo.ft) && lo.ft > 500 && (topM == null || lo.ft * FT > topM + 100)) continue;
+    let shape = null;
+    if (g.type === 'Polygon') shape = { kind: 'polygon', polys: [g.coordinates] };
+    else if (g.type === 'MultiPolygon') shape = { kind: 'polygon', polys: g.coordinates };
+    if (!shape || !routeHitsShape(shape, route)) continue;
+    const kind = String(p.kind || '').toUpperCase();
+    hits.push({ name: (p.designator ? p.designator + ' ' : '') + (p.name || ''), type: kind, level: FEED_BLOCK.has(kind) ? 'block' : 'warn', lower: lo.ft ?? null, upper: p.upper?.ft ?? null, source: 'Crosspoint air.uk.airspace@1' });
+  }
+  const blocks = [], warnings = [];
+  for (const h of hits) {
+    const label = h.name + ' (' + (h.type === 'FRZ_RPZ' ? 'Flight Restriction Zone runway protection zone' : h.type === 'FRZ' ? 'Flight Restriction Zone' : h.type === 'ATZ' ? 'aerodrome traffic zone' : h.type.toLowerCase().replace(/_/g, ' ') + ' area') + ')';
+    if (h.level === 'block') blocks.push({ code: 'airspace', airspace: h.name, type: h.type, message: 'Route enters ' + label + '. Flying here needs permission from the aerodrome / controlling authority (FRZ: ATC permission via the CAA process).' });
+    else warnings.push({ level: 'danger', code: 'airspace', message: 'Route enters ' + label + '. Check activation/NOTAMs and get permission where needed.' });
+  }
+  return { airspace: hits, blocks, warnings };
 }
 
 /**
@@ -342,9 +443,12 @@ async function applyExternal(plan, client, air, samplePts) {
   const src = [];
   const w = plan.wind;
   if (w) {
-    const fb = w.provider === 'open-meteo';
-    if (fb) plan.warnings.push({ level: 'warn', code: 'wind_fallback', message: 'Crosspoint wind unavailable (' + w.fallback_reason + '). Using Open-Meteo directly instead — cross-check the wind before flying.' });
-    src.push({ key: 'wind', label: 'Wind', provider: w.provider || (w.source === 'operator' ? 'operator' : 'unknown'), source: w.source, fetched_at: w.at || null, age_s: w.age_s ?? (w.at ? ageS(w.at, now) : null), status: fb ? 'fallback' : w.source === 'operator' ? 'operator' : (w.age_s ?? 0) > LIMITS.metarMaxAgeS ? 'stale' : 'ok', detail: fb ? 'Crosspoint unavailable: ' + w.fallback_reason : w.note || null });
+    const prov = w.provider || (w.source === 'operator' ? 'operator' : 'unknown');
+    const fb = prov === 'open-meteo' || prov === 'crosspoint-metar';
+    if (prov === 'open-meteo') plan.warnings.push({ level: 'warn', code: 'wind_fallback', message: 'Crosspoint wind unavailable (' + w.fallback_reason + '). Using Open-Meteo directly instead — cross-check the wind before flying.' });
+    if (prov === 'crosspoint-metar') plan.warnings.push({ level: 'warn', code: 'wind_fallback', message: w.fallback_reason + ' Check the wind before flying.' });
+    const label = prov === 'crosspoint' ? 'Crosspoint forecast' : prov === 'crosspoint-metar' ? 'Crosspoint METAR/TAF' : prov;
+    src.push({ key: 'wind', label: 'Wind', provider: label, source: w.source, fetched_at: w.at || null, age_s: w.age_s ?? (w.at ? ageS(w.at, now) : null), status: fb ? 'fallback' : prov === 'operator' ? 'operator' : 'ok', detail: fb ? w.fallback_reason : w.note || null });
   } else src.push({ key: 'wind', label: 'Wind', provider: 'none', source: 'none (still air assumed)', status: 'missing', detail: 'No wind from Crosspoint or the fallback; timings assume still air.' });
 
   const pts = samplePts || planPoints(plan);
@@ -379,12 +483,35 @@ async function applyExternal(plan, client, air, samplePts) {
     src.push({ key: 'notams', label: 'NOTAMs', provider: 'crosspoint', source: 'Crosspoint /notams?bbox&kind=uas', status: 'missing', detail: msg });
   }
 
-  const meta = air?.source || null;
-  plan.warnings.push({ level: 'warn', code: 'airspace_local', message: 'Airspace boundaries (ATZ/FRZ/restricted/danger/CTR/MATZ) come from a local file' + (meta?.generated ? ' generated ' + meta.generated : '') + ', not from Crosspoint — Crosspoint has no airspace feed yet, so changes to boundaries are not picked up. NOTAMs above are live.' });
-  src.push({ key: 'airspace', label: 'Airspace boundaries', provider: 'local', source: 'server/data/uk-airspace-drone.json (estate dataset dated 2026-07-31 + FRZ runway zones from OurAirports)', fetched_at: meta?.generated || null, age_s: meta?.generated ? ageS(meta.generated, now) : null, status: 'fallback', detail: 'Crosspoint has no airspace feed yet; this static file is used.' });
+  const lmeta = air?.source || null;
+  let airDone = false;
+  if (typeof client.airspace === 'function') {
+    try {
+      const { body, fr, bbox } = await client.airspace(plan, pts);
+      const res = checkFeedAirspace(plan, body, pts);
+      // Feed is primary for FRZ/ATZ/restricted/prohibited/danger. CTR/MATZ are not in the feed, so keep the local file's CTR/MATZ warnings.
+      const keepLocal = (air?.warnings || []).filter((x) => x.code === 'airspace' && /CTR|MATZ/.test(x.message));
+      plan.blocks = (plan.blocks || []).filter((b) => b.code !== 'airspace');
+      plan.warnings = plan.warnings.filter((x) => x.code !== 'airspace');
+      plan.blocks.push(...res.blocks);
+      plan.warnings.push(...res.warnings, ...keepLocal);
+      plan.airspace = [...res.airspace, ...((air?.airspace || []).filter((h) => h.type === 'CTR' || h.type === 'MATZ'))];
+      plan.airspace_source = { provider: 'crosspoint', schema: body.schema, cycle: body.cycle || null, effective_to: body.effective_to || null, fetched_at: fr.fetched_at, bbox };
+      const nextCycle = body.effective_to ? String(body.effective_to).slice(0, 10) : null;
+      src.push({ key: 'airspace', label: 'Airspace boundaries', provider: 'crosspoint', source: 'UK airspace via Crosspoint (/airspace/uk, ' + (body.source || 'NATS UAS dataset') + ')', fetched_at: fr.fetched_at, source_issued_at: fr.source_issued_at, age_s: fr.age_s, stale: false, status: 'ok', cycle: body.cycle || null, next_cycle: nextCycle, detail: 'AIRAC ' + (body.cycle || 'unknown') + (nextCycle ? ', next cycle ' + nextCycle : '') + '. ' + body.features.length + ' zones near the route, ' + res.airspace.length + ' on it.' + (keepLocal.length ? ' CTR/MATZ warnings still come from the local file.' : '') });
+      airDone = true;
+    } catch (e) {
+      var airErr = String(e.message || e).slice(0, 160);
+    }
+  }
+  if (!airDone) {
+    const why = typeof airErr === 'string' ? airErr : 'Crosspoint airspace not checked';
+    plan.warnings.push({ level: 'warn', code: 'airspace_local', message: 'Airspace boundaries (FRZ/ATZ/restricted/danger) come from a local file' + (lmeta?.generated ? ' generated ' + lmeta.generated : '') + ', not from Crosspoint (' + why + '). Changes since that file was built are not picked up — check an approved FRZ app before flying.' });
+    src.push({ key: 'airspace', label: 'Airspace boundaries', provider: 'local', source: 'server/data/uk-airspace-drone.json (estate dataset dated 2026-07-31 + FRZ runway zones from OurAirports)', fetched_at: lmeta?.generated || null, age_s: lmeta?.generated ? ageS(lmeta.generated, now) : null, status: 'fallback', detail: 'FALLBACK: ' + why + '; this static file is used.' });
+  }
   plan.data_sources = src;
   plan.blocked = plan.blocks.length > 0;
   return plan;
 }
 
-module.exports = { makeClient, windProvider, applyExternal, planPoints, warningPoints, routeGeometry, routeBbox, flightWindow, shapeOf, routeHitsShape, notamGeometry, relevantNotams, relevantShapedNotams, coords, notamTime, LIMITS, defaultFetchJson };
+module.exports = { makeClient, windProvider, checkFeedAirspace, applyExternal, planPoints, warningPoints, routeGeometry, routeBbox, flightWindow, shapeOf, routeHitsShape, notamGeometry, relevantNotams, relevantShapedNotams, coords, notamTime, LIMITS, defaultFetchJson };

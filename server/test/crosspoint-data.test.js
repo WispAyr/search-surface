@@ -54,14 +54,15 @@ test('windProvider falls back to Open-Meteo with the reason, and the plan shows 
   assert.ok(plan.warnings.some((w) => w.code === 'airspace_local'));
 });
 
-test('Crosspoint wind drives the plan and is reported live with its age', async () => {
+test('without the Crosspoint wind forecast, METAR/TAF wind drives the plan as a visible fallback, with its age', async () => {
   const client = stub({ '/metar': { EGPK: EGPK() }, '/warnings/at': { warnings: [], available: true, fetched_at: iso(NOW - 60e3), max_age_s: 900, stale: false }, '/notams': { notams: [], fetched_at: iso(NOW - 60e3), pib_issued: iso(NOW - 1200e3), pib_age_s: 1200, stale: false, origin: 'nats' } });
   const plan = await planMission('grid', { polygon: FIELD }, { terrain_follow: false }, { wind: xp.windProvider(client, async () => { throw new Error('should not be called'); }) });
   await xp.applyExternal(plan, client, null);
   const ds = Object.fromEntries(plan.data_sources.map((d) => [d.key, d]));
-  assert.equal(ds.wind.status, 'ok'); assert.equal(ds.wind.provider, 'crosspoint'); assert.equal(ds.wind.age_s, 2400);
+  assert.equal(ds.wind.status, 'fallback'); assert.equal(ds.wind.provider, 'Crosspoint METAR/TAF'); assert.equal(ds.wind.age_s, 2400);
   assert.equal(ds.warnings.status, 'ok'); assert.equal(ds.notams.status, 'ok'); assert.equal(ds.notams.pib_age_s, 1200);
-  assert.ok(!plan.warnings.some((w) => w.code === 'wind_fallback'));
+  assert.ok(plan.warnings.some((w) => w.code === 'wind_fallback' && /forecast unavailable/.test(w.message)));
+  assert.equal(plan.wind.station, 'EGPK');
 });
 
 test('Met Office warnings: amber at a route point is a danger warning; stale is flagged from the stale field', async () => {
