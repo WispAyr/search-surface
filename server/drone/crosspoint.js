@@ -176,7 +176,7 @@ function makeClient({ fetchJson = defaultFetchJson, now = () => Date.now() } = {
   // UK airspace (air.uk.airspace@1) in the route bbox. Throws when unavailable, stale or empty so the caller uses the local file visibly.
   async function airspace(plan, points) {
     const t = now();
-    const bb = routeBbox(plan, points);
+    const bb = routeBbox(plan, points, AIRSPACE_NEAR_DEG);
     const { body } = await get('/airspace/uk?bbox=' + bb.join(','), 15000);
     if (!body || body.available === false || !Array.isArray(body.features)) throw new Error('Crosspoint /airspace/uk reports the airspace feed unavailable');
     if (body.schema && body.schema !== 'air.uk.airspace@1') throw new Error('Crosspoint /airspace/uk schema ' + body.schema + ' not recognised');
@@ -302,10 +302,9 @@ function routeGeometry(plan, points) {
 }
 
 /** west,south,east,north around the whole route, padded ~1 km, 5 dp (Crosspoint bbox shape). */
-function routeBbox(plan, points) {
+function routeBbox(plan, points, pad = 0.01) {
   const r = routeGeometry(plan, points);
   const xs = r.pts.map((p) => p[0]), ys = r.pts.map((p) => p[1]);
-  const pad = 0.01;
   const f = (v) => (Math.round(v * 1e5) / 1e5).toFixed(5);
   return [f(Math.max(-180, Math.min(...xs) - pad)), f(Math.max(-90, Math.min(...ys) - pad)), f(Math.min(180, Math.max(...xs) + pad)), f(Math.min(90, Math.max(...ys) + pad))];
 }
@@ -403,6 +402,85 @@ function windProvider(client, fallback) {
   };
 }
 
+// ── FRZ supersedes the aerodrome's ATZ / CTR / MATZ (Ewan, 14 Dec 2026: "prestwick the only restriction is the frz") ──
+// Where an FRZ exists for an aerodrome, the FRZ and its runway protection zones are the drone restriction.
+// ATZ, CTR, MATZ and TMA entries for that aerodrome are not shown or acted on, from the feed or the local file.
+const AIRSPACE_NEAR_DEG = 0.12;        // ~13 km: how far around the route to look for an FRZ
+const AERODROME_ZONE_KM = 15;
+function ctxIcaoHasRpz(name) { const ic = (/\b(EG[A-Z0-9]{2})\b/.exec(String(name)) || [])[1]; return !!ic && frzContext([]).icaos.has(ic); }          // CTR/MATZ/TMA within this distance of an FRZ count as that aerodrome's
+const FRZ_KINDS = new Set(['FRZ', 'FRZ_RPZ']);
+const SUPERSEDED = new Set(['ATZ', 'CTR', 'MATZ', 'TMA']);
+const polysOf = (g) => !g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+const vertsOf = (f) => polysOf(f.geometry).flat(1);
+const insideFeature = (p, f) => polysOf(f.geometry).some((poly) => geo.pointInGeometry(p, { type: 'Polygon', coordinates: poly }));
+function ptSegM(p, a, b) {
+  const k = Math.cos(geo.rad(p[1])) * 111320, m = 110540;
+  const ax = (a[0] - p[0]) * k, ay = (a[1] - p[1]) * m, bx = (b[0] - p[0]) * k, by = (b[1] - p[1]) * m;
+  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
+  return Math.hypot(ax + t * dx, ay + t * dy);
+}
+function featureDistM(a, b) {
+  if (vertsOf(a).some((p) => insideFeature(p, b)) || vertsOf(b).some((p) => insideFeature(p, a))) return 0;
+  let best = Infinity;
+  for (const pa of polysOf(a.geometry)) for (const ra of pa) for (const pb of polysOf(b.geometry)) for (const rb of pb)
+    for (let i = 1; i < ra.length; i++) for (let j = 1; j < rb.length; j++) best = Math.min(best, ptSegM(ra[i], rb[j - 1], rb[j]), ptSegM(rb[j], ra[i - 1], ra[i]));
+  return best;
+}
+const icaoOf = (pr) => pr.icao || (/\b(EG[A-Z0-9]{2})\b/.exec(String(pr.name || '')) || [])[1] || null;
+const isFrzFeature = (f) => FRZ_KINDS.has(String(f.properties?.kind || f.properties?.type || '').toUpperCase());
+
+/** Aerodromes whose FRZ is in play: feed FRZ/RPZ features, plus local RPZs (their ATZ is the FRZ core in the local file). */
+function frzContext(feedFeatures) {
+  const local = localAir && localAir.layerFeatures ? localAir.layerFeatures() : [];
+  const feedFrz = (feedFeatures || []).filter(isFrzFeature);
+  const localRpz = local.filter((f) => f.properties?.type === 'FRZ_RPZ');
+  const icaos = new Set(localRpz.map((f) => icaoOf(f.properties)).filter(Boolean));
+  // local ATZs of aerodromes that have RPZs are FRZ cores
+  const localCore = local.filter((f) => (f.properties?.type === 'FRZ_RPZ') || (f.properties?.type === 'ATZ' && icaos.has(icaoOf(f.properties))));
+  return { feedFrz, localCore, icaos, any: feedFrz.length > 0 || localCore.length > 0 };
+}
+const nearFrz = (f, ctx) => [...ctx.feedFrz, ...ctx.localCore].some((z) => featureDistM(f, z) <= AERODROME_ZONE_KM * 1000);
+
+/** Feed hits: drop ATZ entries superseded by an FRZ. */
+function dropSupersededFeedHits(res, ctx) {
+  if (!ctx.feedFrz.length) return res;
+  const drop = (h) => SUPERSEDED.has(String(h.type).toUpperCase());
+  const gone = res.airspace.filter(drop).map((h) => h.name);
+  if (!gone.length) return res;
+  return { airspace: res.airspace.filter((h) => !drop(h)), blocks: res.blocks.filter((b) => !SUPERSEDED.has(String(b.type).toUpperCase())), warnings: res.warnings, superseded: gone };
+}
+
+/**
+ * Local-file results: for aerodromes with an FRZ, keep the ATZ (the FRZ core) and RPZs as blocks labelled FRZ,
+ * and drop CTR/MATZ/TMA entries belonging to that aerodrome. air = checkAirspace(plan) result.
+ */
+function filterLocalAirspace(plan, air, ctx) {
+  if (!air || !ctx.localCore.length) return { blocks: air?.blocks || [], warnings: air?.warnings || [], airspace: air?.airspace || [], superseded: [] };
+  const local = localAir.layerFeatures();
+  const superseded = [];
+  const dropKeys = new Set();
+  for (const h of air.airspace || []) {
+    const t = String(h.type || '');
+    if (!SUPERSEDED.has(t)) continue;
+    const f = local.find((x) => x.properties?.name === h.name && x.properties?.type === h.type);
+    if (t === 'ATZ') {
+      const ic = f ? icaoOf(f.properties) : null;
+      if (ic && ctx.icaos.has(ic)) { h.type = 'FRZ'; h.label_as = 'FRZ'; }   // ATZ of an FRZ aerodrome is the FRZ core: still blocks, shown as FRZ
+      continue;
+    }
+    if (f && nearFrz(f, ctx)) { dropKeys.add(h.name + '|' + t); superseded.push(h.name); }
+  }
+  if (!dropKeys.size && !(air.airspace || []).some((h) => h.label_as)) return { blocks: air.blocks || [], warnings: air.warnings || [], airspace: air.airspace || [], superseded };
+  const dropped = (air.airspace || []).filter((h) => dropKeys.has(h.name + '|' + h.type));
+  const msgHas = (m, h) => String(m).includes(h.name + ' (');
+  return {
+    blocks: (air.blocks || []).filter((b) => b.code !== 'airspace' || !dropped.some((h) => msgHas(b.message, h))),
+    warnings: (air.warnings || []).filter((w) => w.code !== 'airspace' || !dropped.some((h) => msgHas(w.message, h))),
+    airspace: (air.airspace || []).filter((h) => !dropKeys.has(h.name + '|' + h.type)),
+    superseded,
+  };
+}
+
 // Airspace kinds from air.uk.airspace@1. FRZ, RPZ, ATZ, restricted and prohibited block; danger warns.
 const FEED_BLOCK = new Set(['FRZ', 'FRZ_RPZ', 'ATZ', 'RESTRICTED', 'PROHIBITED']);
 const FT = 0.3048;
@@ -488,17 +566,20 @@ async function applyExternal(plan, client, air, samplePts) {
   if (typeof client.airspace === 'function') {
     try {
       const { body, fr, bbox } = await client.airspace(plan, pts);
-      const res = checkFeedAirspace(plan, body, pts);
-      // Feed is primary for FRZ/ATZ/restricted/prohibited/danger. CTR/MATZ are not in the feed, so keep the local file's CTR/MATZ warnings.
-      const keepLocal = (air?.warnings || []).filter((x) => x.code === 'airspace' && /CTR|MATZ/.test(x.message));
+      const ctx = frzContext(body.features);
+      const res = dropSupersededFeedHits(checkFeedAirspace(plan, body, pts), ctx);
+      // Feed is primary for FRZ/ATZ/restricted/prohibited/danger. CTR/MATZ are not in the feed, so local CTR/MATZ warnings
+      // are kept, except those belonging to an aerodrome whose FRZ is in the feed (the FRZ supersedes them).
+      const loc = filterLocalAirspace(plan, air, ctx);
+      const keepLocal = (air?.warnings || []).filter((x) => x.code === 'airspace' && /CTR|MATZ/.test(x.message) && loc.warnings.includes(x));
       plan.blocks = (plan.blocks || []).filter((b) => b.code !== 'airspace');
       plan.warnings = plan.warnings.filter((x) => x.code !== 'airspace');
       plan.blocks.push(...res.blocks);
       plan.warnings.push(...res.warnings, ...keepLocal);
-      plan.airspace = [...res.airspace, ...((air?.airspace || []).filter((h) => h.type === 'CTR' || h.type === 'MATZ'))];
+      plan.airspace = [...res.airspace, ...((loc.airspace || []).filter((h) => h.type === 'CTR' || h.type === 'MATZ'))];
       plan.airspace_source = { provider: 'crosspoint', schema: body.schema, cycle: body.cycle || null, effective_to: body.effective_to || null, fetched_at: fr.fetched_at, bbox };
       const nextCycle = body.effective_to ? String(body.effective_to).slice(0, 10) : null;
-      src.push({ key: 'airspace', label: 'Airspace boundaries', provider: 'crosspoint', source: 'UK airspace via Crosspoint (/airspace/uk, ' + (body.source || 'NATS UAS dataset') + ')', fetched_at: fr.fetched_at, source_issued_at: fr.source_issued_at, age_s: fr.age_s, stale: false, status: 'ok', cycle: body.cycle || null, next_cycle: nextCycle, detail: 'AIRAC ' + (body.cycle || 'unknown') + (nextCycle ? ', next cycle ' + nextCycle : '') + '. ' + body.features.length + ' zones near the route, ' + res.airspace.length + ' on it.' + (keepLocal.length ? ' CTR/MATZ warnings still come from the local file.' : '') });
+      src.push({ key: 'airspace', label: 'Airspace boundaries', provider: 'crosspoint', source: 'UK airspace via Crosspoint (/airspace/uk, ' + (body.source || 'NATS UAS dataset') + ')', fetched_at: fr.fetched_at, source_issued_at: fr.source_issued_at, age_s: fr.age_s, stale: false, status: 'ok', cycle: body.cycle || null, next_cycle: nextCycle, detail: 'AIRAC ' + (body.cycle || 'unknown') + (nextCycle ? ', next cycle ' + nextCycle : '') + '. ' + body.features.length + ' zones near the route, ' + res.airspace.length + ' on it.' + (keepLocal.length ? ' CTR/MATZ warnings still come from the local file.' : '') + (loc.superseded.length || res.superseded?.length ? ' ATZ/CTR/MATZ superseded by the FRZ: ' + [...(res.superseded || []), ...loc.superseded].join(', ') + '.' : '') });
       airDone = true;
     } catch (e) {
       var airErr = String(e.message || e).slice(0, 160);
@@ -506,6 +587,16 @@ async function applyExternal(plan, client, air, samplePts) {
   }
   if (!airDone) {
     const why = typeof airErr === 'string' ? airErr : 'Crosspoint airspace not checked';
+    // Same FRZ rule on the local file: ATZ of an FRZ aerodrome is shown as FRZ; its CTR/MATZ are dropped.
+    if (air) {
+      const loc = filterLocalAirspace(plan, air, frzContext([]));
+      const droppedW = (air.warnings || []).filter((x) => x.code === 'airspace' && !loc.warnings.includes(x));
+      const droppedB = (air.blocks || []).filter((x) => x.code === 'airspace' && !loc.blocks.includes(x));
+      plan.warnings = plan.warnings.filter((x) => !droppedW.includes(x));
+      plan.blocks = plan.blocks.filter((x) => !droppedB.includes(x));
+      for (const b of plan.blocks) if (b.code === 'airspace' && /^ATZ /.test(String(b.airspace)) && ctxIcaoHasRpz(b.airspace)) { b.type = 'FRZ'; b.message = b.message.replace('(aerodrome traffic zone — part of the FRZ)', '(Flight Restriction Zone)'); }
+      plan.airspace = loc.airspace;
+    }
     plan.warnings.push({ level: 'warn', code: 'airspace_local', message: 'Airspace boundaries (FRZ/ATZ/restricted/danger) come from a local file' + (lmeta?.generated ? ' generated ' + lmeta.generated : '') + ', not from Crosspoint (' + why + '). Changes since that file was built are not picked up — check an approved FRZ app before flying.' });
     src.push({ key: 'airspace', label: 'Airspace boundaries', provider: 'local', source: 'server/data/uk-airspace-drone.json (estate dataset dated 2026-07-31 + FRZ runway zones from OurAirports)', fetched_at: lmeta?.generated || null, age_s: lmeta?.generated ? ageS(lmeta.generated, now) : null, status: 'fallback', detail: 'FALLBACK: ' + why + '; this static file is used.' });
   }
@@ -514,4 +605,4 @@ async function applyExternal(plan, client, air, samplePts) {
   return plan;
 }
 
-module.exports = { makeClient, windProvider, checkFeedAirspace, applyExternal, planPoints, warningPoints, routeGeometry, routeBbox, flightWindow, shapeOf, routeHitsShape, notamGeometry, relevantNotams, relevantShapedNotams, coords, notamTime, LIMITS, defaultFetchJson };
+module.exports = { makeClient, windProvider, checkFeedAirspace, frzContext, filterLocalAirspace, applyExternal, planPoints, warningPoints, routeGeometry, routeBbox, flightWindow, shapeOf, routeHitsShape, notamGeometry, relevantNotams, relevantShapedNotams, coords, notamTime, LIMITS, defaultFetchJson };
