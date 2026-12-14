@@ -68,4 +68,4 @@ function checkAirspace(plan, fcIn) {
   return { airspace: list, warnings, blocks, source: L.meta };
 }
 
-module.exports = { checkAirspace, samplePoints, BLOCK_TYPES };
+module.exports = { checkAirspace, samplePoints, BLOCK_TYPES, layerFeatures: () => layer().features.map((x) => x.f) };

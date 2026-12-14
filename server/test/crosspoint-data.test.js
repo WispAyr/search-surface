@@ -9,7 +9,8 @@ const NOW = Date.UTC(2026, 11, 14, 1, 0);
 const iso = (ms) => new Date(ms).toISOString();
 const metarTime = (ms) => { const d = new Date(ms); const p = (n) => String(n).padStart(2, '0'); return d.getUTCFullYear() + '/' + p(d.getUTCMonth() + 1) + '/' + p(d.getUTCDate()) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()); };
 const EGPK = (over = {}) => ({ station: 'EGPK', time: '140020Z', wind_direction: 190, wind_speed: 12, wind_gust: null, wind_unit: 'KT', issued_utc: metarTime(NOW - 40 * 60000), airport_lat: 55.5094, airport_lon: -4.5867, ...over });
-const stub = (routes) => xp.makeClient({ now: () => NOW, fetchJson: async (path) => { const r = routes[path]; if (r instanceof Error) throw r; if (r === undefined) throw new Error('Crosspoint ' + path + ' HTTP 404'); return { body: r, cacheAgeS: 0 }; } });
+// Routes with query strings (/warnings/at?…, /notams?bbox=…) match on the path before '?'.
+const stub = (routes) => xp.makeClient({ now: () => NOW, fetchJson: async (path) => { const r = routes[path] ?? routes[path.split('?')[0]]; if (r instanceof Error) throw r; if (r === undefined) throw new Error('Crosspoint ' + path + ' HTTP 404'); return { body: r, cacheAgeS: 0 }; } });
 const FIELD = { type: 'Polygon', coordinates: [[[-4.6300, 55.4600], [-4.6253, 55.4600], [-4.6253, 55.4618], [-4.6300, 55.4618], [-4.6300, 55.4600]]] };
 
 test('wind comes from the nearest fresh Crosspoint METAR, scaled to flight height, with age and station', async () => {
@@ -41,7 +42,7 @@ test('stale METAR, no station in range, or variable direction are errors (caller
 });
 
 test('windProvider falls back to Open-Meteo with the reason, and the plan shows a visible warning + data source', async () => {
-  const client = stub({ '/metar': new Error('Crosspoint /metar HTTP 502'), '/warnings/geo': { updated: iso(NOW - 120e3), features: [] }, '/notams': { notams: [], fetched_at: iso(NOW - 600e3), pib_issued: iso(NOW - 1800e3), origin: 'nats' } });
+  const client = stub({ '/metar': new Error('Crosspoint /metar HTTP 502'), '/warnings/at': { warnings: [], available: true, fetched_at: iso(NOW - 120e3), max_age_s: 900, stale: false }, '/notams': { notams: [], fetched_at: iso(NOW - 600e3), pib_issued: iso(NOW - 1800e3), stale: false, origin: 'nats' } });
   const fb = async () => ({ speed_ms: 5, gust_ms: 8, from_deg: 200, height_m: 60, source: 'Open-Meteo forecast', at: iso(NOW) });
   const plan = await planMission('grid', { polygon: FIELD }, { terrain_follow: false }, { wind: xp.windProvider(client, fb) });
   assert.equal(plan.wind.provider, 'open-meteo');
@@ -53,30 +54,28 @@ test('windProvider falls back to Open-Meteo with the reason, and the plan shows 
   assert.ok(plan.warnings.some((w) => w.code === 'airspace_local'));
 });
 
-test('Crosspoint wind drives the plan and is reported live with its age', async () => {
-  const client = stub({ '/metar': { EGPK: EGPK() }, '/warnings/geo': { updated: iso(NOW - 60e3), features: [] }, '/notams': { notams: [], fetched_at: iso(NOW - 60e3), pib_issued: iso(NOW - 1200e3), origin: 'nats' } });
+test('without the Crosspoint wind forecast, METAR/TAF wind drives the plan as a visible fallback, with its age', async () => {
+  const client = stub({ '/metar': { EGPK: EGPK() }, '/warnings/at': { warnings: [], available: true, fetched_at: iso(NOW - 60e3), max_age_s: 900, stale: false }, '/notams': { notams: [], fetched_at: iso(NOW - 60e3), pib_issued: iso(NOW - 1200e3), pib_age_s: 1200, stale: false, origin: 'nats' } });
   const plan = await planMission('grid', { polygon: FIELD }, { terrain_follow: false }, { wind: xp.windProvider(client, async () => { throw new Error('should not be called'); }) });
   await xp.applyExternal(plan, client, null);
   const ds = Object.fromEntries(plan.data_sources.map((d) => [d.key, d]));
-  assert.equal(ds.wind.status, 'ok'); assert.equal(ds.wind.provider, 'crosspoint'); assert.equal(ds.wind.age_s, 2400);
+  assert.equal(ds.wind.status, 'fallback'); assert.equal(ds.wind.provider, 'Crosspoint METAR/TAF'); assert.equal(ds.wind.age_s, 2400);
   assert.equal(ds.warnings.status, 'ok'); assert.equal(ds.notams.status, 'ok'); assert.equal(ds.notams.pib_age_s, 1200);
-  assert.ok(!plan.warnings.some((w) => w.code === 'wind_fallback'));
+  assert.ok(plan.warnings.some((w) => w.code === 'wind_fallback' && /forecast unavailable/.test(w.message)));
+  assert.equal(plan.wind.station, 'EGPK');
 });
 
-test('Met Office warnings: amber covering the route is a danger warning, one elsewhere is ignored; stale is flagged', async () => {
-  const sq = (a, b, c, d) => ({ type: 'Polygon', coordinates: [[[a, b], [c, b], [c, d], [a, d], [a, b]]] });
-  const feats = [
-    { geometry: sq(-4.7, 55.4, -4.5, 55.5), properties: { severity: 'amber', weather: 'Wind', label: 'AMBER · Wind', region_name: 'SW Scotland' } },
-    { geometry: sq(-2.0, 56.5, -1.9, 56.6), properties: { severity: 'red', weather: 'Rain', label: 'RED · Rain' } },
-  ];
-  const mk = (updated) => stub({ '/metar': { EGPK: EGPK() }, '/warnings/geo': { updated, features: feats }, '/notams': { notams: [], fetched_at: iso(NOW), pib_issued: iso(NOW), origin: 'nats' } });
+test('Met Office warnings: amber at a route point is a danger warning; stale is flagged from the stale field', async () => {
+  const amber = { id: 'w1', severity: 'amber', weather: 'Wind', label: 'AMBER · Wind', region_name: 'SW Scotland' };
+  const mk = (over) => stub({ '/metar': { EGPK: EGPK() }, '/warnings/at': { warnings: [amber], available: true, fetched_at: iso(NOW - 60e3), max_age_s: 900, stale: false, ...over }, '/notams': { notams: [], fetched_at: iso(NOW), pib_issued: iso(NOW), stale: false, origin: 'nats' } });
   const plan = await planMission('grid', { polygon: FIELD }, { terrain_follow: false, wind: { speed_ms: 2, gust_ms: 3, from_deg: 0 } });
-  await xp.applyExternal(plan, mk(iso(NOW - 60e3)), null);
+  await xp.applyExternal(plan, mk({}), null);
   const mw = plan.warnings.filter((w) => w.code === 'met_warning');
   assert.equal(mw.length, 1); assert.equal(mw[0].level, 'danger'); assert.match(mw[0].message, /AMBER/);
   const plan2 = await planMission('grid', { polygon: FIELD }, { terrain_follow: false, wind: { speed_ms: 2, gust_ms: 3, from_deg: 0 } });
-  await xp.applyExternal(plan2, mk(iso(NOW - 3 * 3600e3)), null);
+  await xp.applyExternal(plan2, mk({ stale: true }), null);
   assert.ok(plan2.warnings.some((w) => w.code === 'warnings_stale'));
+  assert.equal(plan2.data_sources.find((d) => d.key === 'warnings').status, 'stale');
 });
 
 test('NOTAM geometry: polygon, circle and coarse Q-circle are parsed from the text', () => {
@@ -102,7 +101,7 @@ test('NOTAMs: an active QRT over the route blocks; QW warns; coarse Q-circle QRT
     { ...base, id: 'A6/26', location: 'EGBB', q_code: 'QRTCA', message: 'ELSEWHERE ' + around(-1.9, 52.5), lat: 52.5, lon: -1.9, radius_nm: 1 },
     { ...base, id: 'A7/26', location: 'EGPK', q_code: 'QOBCE', message: 'CRANE ' + around(here.lon, here.lat), lat: here.lat, lon: here.lon, radius_nm: 1 },
   ];
-  const client = stub({ '/metar': { EGPK: EGPK() }, '/warnings/geo': { updated: iso(NOW), features: [] }, '/notams': { notams: list, fetched_at: iso(NOW - 120e3), pib_issued: iso(NOW - 1800e3), origin: 'nats' } });
+  const client = stub({ '/metar': { EGPK: EGPK() }, '/warnings/at': { warnings: [], available: true, fetched_at: iso(NOW), max_age_s: 900, stale: false }, '/notams': { notams: list, fetched_at: iso(NOW - 120e3), pib_issued: iso(NOW - 1800e3), stale: false, origin: 'nats' } });
   const plan = await planMission('grid', { polygon: FIELD }, { terrain_follow: false, wind: { speed_ms: 2, gust_ms: 3, from_deg: 0 } });
   await xp.applyExternal(plan, client, null);
   assert.deepEqual(plan.notams.map((n) => n.id + ':' + n.level).sort(), ['A1/26:block', 'A2/26:warn', 'A3/26:warn']);
@@ -110,7 +109,7 @@ test('NOTAMs: an active QRT over the route blocks; QW warns; coarse Q-circle QRT
 });
 
 test('missing NOTAMs / warnings are loud, never silent', async () => {
-  const client = stub({ '/warnings/geo': new Error('Crosspoint /warnings/geo HTTP 502'), '/notams': new Error('Crosspoint /notams HTTP 502') });
+  const client = stub({ '/warnings/at': new Error('Crosspoint /warnings/at HTTP 502'), '/notams': new Error('Crosspoint /notams HTTP 502') });
   const plan = await planMission('grid', { polygon: FIELD }, { terrain_follow: false, wind: { speed_ms: 2, gust_ms: 3, from_deg: 0 } });
   await xp.applyExternal(plan, client, null);
   assert.ok(plan.warnings.some((w) => w.code === 'notam_unavailable' && w.level === 'danger' && /NOT checked/.test(w.message)));
@@ -118,7 +117,7 @@ test('missing NOTAMs / warnings are loud, never silent', async () => {
   assert.equal(plan.data_sources.find((d) => d.key === 'notams').status, 'missing');
   assert.equal(plan.data_sources.find((d) => d.key === 'warnings').status, 'missing');
   // stale NOTAM feed
-  const stale = stub({ '/warnings/geo': { updated: iso(NOW), features: [] }, '/notams': { notams: [], fetched_at: iso(NOW - 9 * 3600e3), pib_issued: iso(NOW - 9 * 3600e3), origin: 'nats' } });
+  const stale = stub({ '/warnings/at': { warnings: [], available: true, fetched_at: iso(NOW), max_age_s: 900, stale: false }, '/notams': { notams: [], fetched_at: iso(NOW - 9 * 3600e3), pib_issued: iso(NOW - 9 * 3600e3), stale: true, origin: 'nats' } });
   const p2 = await planMission('grid', { polygon: FIELD }, { terrain_follow: false, wind: { speed_ms: 2, gust_ms: 3, from_deg: 0 } });
   await xp.applyExternal(p2, stale, null);
   assert.ok(p2.warnings.some((w) => w.code === 'notam_stale')); assert.equal(p2.data_sources.find((d) => d.key === 'notams').status, 'stale');
