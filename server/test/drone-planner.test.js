@@ -127,7 +127,7 @@ test('airspace check flags waypoints inside a zone', async () => {
   const fc = { features: [{ properties: { name: 'Test ATZ', type: 'ATZ' }, geometry: { type: 'Polygon', coordinates: [[[-4.7, 55.4], [-4.5, 55.4], [-4.5, 55.5], [-4.7, 55.5], [-4.7, 55.4]]] } }] };
   const r = checkAirspace(plan, fc);
   assert.equal(r.airspace.length, 1);
-  assert.equal(r.warnings[0].level, 'danger');
+  assert.equal(r.blocks[0].code, 'airspace'); // ATZ = part of an FRZ -> blocks export
   assert.equal(checkAirspace(plan, { features: [] }).airspace.length, 0);
 });
 

@@ -1146,3 +1146,4 @@ async function vehicleRouteThrough(waypointsLatLon) {
 module.exports = router;
 module.exports.streetsInPolygon = streetsInPolygon;
 module.exports.vehicleRouteThrough = vehicleRouteThrough;
+module.exports.overpass = overpass;

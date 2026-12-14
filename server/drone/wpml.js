@@ -107,7 +107,7 @@ function buildWpml(plan, partIndex = 0) {
     '    <wpml:templateId>0</wpml:templateId>',
     '    <wpml:executeHeightMode>relativeToStartPoint</wpml:executeHeightMode>',
     '    <wpml:waylineId>0</wpml:waylineId>',
-    '    <wpml:distance>' + Math.round(plan.stats.distance_m) + '</wpml:distance>',
+    '    <wpml:distance>' + Math.round(plan.parts?.[partIndex]?.distance_m ?? plan.stats.distance_m) + '</wpml:distance>',
     '    <wpml:duration>' + Math.round(plan.parts?.[partIndex]?.est_time_s ?? plan.stats.est_time_s) + '</wpml:duration>',
     '    <wpml:autoFlightSpeed>' + f(plan.params.speed_ms, 1) + '</wpml:autoFlightSpeed>',
     ...wps.map((w, i) => placemark(w, i, wps.length, plan, true)),

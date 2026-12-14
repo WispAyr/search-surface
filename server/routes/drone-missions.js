@@ -7,10 +7,11 @@
 //   GET    /api/search/drone/missions/:id
 //   PATCH  /api/search/drone/missions/:id              { status }
 //   DELETE /api/search/drone/missions/:id
-//   GET    /api/search/drone/missions/:id/export/:fmt  kmz | litchi | kml | gpx  (?part=N)
+//   GET    /api/search/drone/missions/:id/export/:fmt  kmz | kmz-drone | litchi | kml | gpx  (?part=N, ?drone=K)
+//          blocked plans need ?override_reason= (POST: body.override_reason); logged to the audit log
 //   GET    /api/search/drone/missions/:id/validate     KMZ structural check per part
 const express = require('express');
-const { operations, zones } = require('../search-db');
+const { operations, zones, audit } = require('../search-db');
 const { attachTenant, requireTenant } = require('../tenant-middleware');
 const { planMission, TYPES } = require('../drone/planner');
 const { CAMERAS, AIRFRAMES } = require('../drone/camera');
@@ -18,6 +19,9 @@ const { buildKmz, validateKmz } = require('../drone/wpml');
 const { toLitchiCsv, toKml, toGpx } = require('../drone/exporters');
 const { checkAirspace } = require('../drone/airspace');
 const elevation = require('../drone/elevation');
+const wind = require('../drone/wind');
+const { nearestAccess } = require('../drone/access');
+const { createZip } = require('../drone/zip');
 const { missions } = require('../drone/db');
 
 const router = express.Router();
@@ -46,10 +50,17 @@ function resolveInput(req, body) {
 async function buildPlan(req, body) {
   const type = String(body.type || 'grid');
   const input = resolveInput(req, body);
-  const plan = await planMission(type, input, body.params || {}, { elevation: (pts) => elevation.elevations(pts), elevationSource: elevation.SOURCE });
+  const plan = await planMission(type, input, body.params || {}, {
+    elevation: (pts) => elevation.elevations(pts), elevationSource: elevation.SOURCE,
+    wind: process.env.DRONE_WIND_OFF ? null : (lon, lat, h) => wind.forecast(lon, lat, h),
+    access: process.env.DRONE_ACCESS_OFF ? null : (ll, r) => nearestAccess(ll, r),
+  });
   const air = checkAirspace(plan);
   plan.airspace = air.airspace;
+  plan.airspace_source = air.source;
   plan.warnings.push(...air.warnings);
+  plan.blocks = [...(plan.blocks || []), ...air.blocks];
+  plan.blocked = plan.blocks.length > 0;
   return { plan, input };
 }
 
@@ -69,7 +80,35 @@ router.post('/plan', requireTenant, async (req, res) => {
   } catch (e) { sendError(res, e); }
 });
 
-function sendExport(res, plan, fmt, part) {
+// Blocked plans (RTH reserve, gusts, FRZ/ATZ/restricted airspace) only export
+// with an operator override reason (>= 10 chars), which is written to the
+// operation's audit log. Returns false when the response has been sent.
+function exportGate(req, res, plan, opId, missionId) {
+  if (!plan.blocked) return true;
+  const reason = String(req.body?.override_reason || req.query.override_reason || '').trim();
+  if (reason.length < 10) { res.status(409).json({ error: 'Plan is blocked — export needs an override reason (10+ characters), which is logged.', blocks: plan.blocks }); return false; }
+  if (!opId) { res.status(400).json({ error: 'Overriding a blocked plan needs an operation so the override can be logged' }); return false; }
+  if (req.tenant.role === 'viewer') { res.status(403).json({ error: 'Viewers cannot override safety blocks' }); return false; }
+  audit.log(opId, req.tenant.email || 'operator', 'drone_export_override', { reason: reason.slice(0, 500), mission_id: missionId || null, plan: plan.name, blocks: plan.blocks.map((b) => b.code + (b.airspace ? ':' + b.airspace : '')), fmt: req.params.fmt, part: req.query.part || null, drone: req.query.drone || null });
+  return true;
+}
+
+function sendExport(res, plan, fmt, part, droneNo) {
+  if (fmt === 'kmz-drone') {
+    const k = Math.max(1, Number(droneNo) || 1) - 1;
+    const idx = (plan.parts || []).map((p, i) => ((p.drone ?? 0) === k ? i : -1)).filter((i) => i >= 0);
+    if (!idx.length) return res.status(404).json({ error: 'No parts for that drone' });
+    const stem = (plan.name || 'mission').replace(/[^\w.-]+/g, '_').slice(0, 60);
+    const entries = [];
+    for (const i of idx) {
+      const buf = buildKmz(plan, i); const v = validateKmz(buf);
+      if (!v.ok) return res.status(500).json({ error: 'Generated KMZ failed validation', part: i + 1, details: v.errors });
+      entries.push({ name: stem + '_drone' + (k + 1) + '_part' + (i + 1) + 'of' + plan.parts.length + '.kmz', data: buf });
+    }
+    res.set('Content-Type', 'application/zip');
+    res.set('Content-Disposition', 'attachment; filename="' + stem + '_drone' + (k + 1) + '.zip"');
+    return res.send(createZip(entries));
+  }
   const base = (plan.name || 'mission').replace(/[^\w.-]+/g, '_').slice(0, 60) + (plan.parts?.length > 1 && part != null ? '_part' + (part + 1) + 'of' + plan.parts.length : '');
   if (fmt === 'kmz') {
     const buf = buildKmz(plan, part ?? 0);
@@ -90,7 +129,8 @@ router.post('/export/:fmt', requireTenant, async (req, res) => {
   try {
     if (req.body.operation_id && !ownsOp(req, res, req.body.operation_id)) return;
     const { plan } = await buildPlan(req, req.body || {});
-    sendExport(res, plan, req.params.fmt, partOf(req.query));
+    if (!exportGate(req, res, plan, req.body.operation_id || null, null)) return;
+    sendExport(res, plan, req.params.fmt, partOf(req.query), req.query.drone);
   } catch (e) { sendError(res, e); }
 });
 
@@ -130,7 +170,10 @@ router.delete('/missions/:id', requireTenant, (req, res) => {
 });
 router.get('/missions/:id/export/:fmt', requireTenant, (req, res) => {
   const m = missionForTenant(req, res); if (!m) return;
-  try { sendExport(res, m.plan, req.params.fmt, partOf(req.query)); } catch (e) { sendError(res, e); }
+  try {
+    if (!exportGate(req, res, m.plan, m.operation_id, m.id)) return;
+    sendExport(res, m.plan, req.params.fmt, partOf(req.query), req.query.drone);
+  } catch (e) { sendError(res, e); }
 });
 router.get('/missions/:id/validate', requireTenant, (req, res) => {
   const m = missionForTenant(req, res); if (!m) return;

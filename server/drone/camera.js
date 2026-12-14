@@ -28,6 +28,7 @@ const AIRFRAMES = {
     id: 'air3s', label: 'DJI Air 3S', defaultCamera: 'air3s-wide',
     ratedFlightMin: 45, plannedFlightMin: 31, // plan within ~70% of rated
     maxSpeedMs: 15, maxWaypoints: 200, climbMs: 5, descendMs: 4,
+    maxWindMs: 12, // DJI spec: max wind speed resistance 12 m/s
     // DJI Fly droneInfo. 68/0 is the value DJI Fly writes in consumer KMZs the
     // community has inspected; verify against a placeholder made on the RC 2.
     droneEnumValue: Number(process.env.DJI_FLY_DRONE_ENUM || 68),
