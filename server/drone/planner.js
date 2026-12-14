@@ -260,6 +260,7 @@ async function planMission(type, input, rawParams = {}, opts = {}) {
   }
 
   // ── launch sites ──
+  let accessFailed = false;
   const launchSuggest = sectors.length > 1 || (!P.takeoff && (type === 'grid' || type === 'crosshatch' || type === 'corridor'));
   for (let si = 0; si < sectors.length; si++) {
     const s = sectors[si];
@@ -278,7 +279,10 @@ async function planMission(type, input, rawParams = {}, opts = {}) {
           const range = Math.max(...s.wps.map((w) => geo.haversine([a.lon, a.lat], w.lonlat)));
           if (range <= P.vlosM) { s.takeoff = [a.lon, a.lat]; s.launchSource = 'osm-' + (a.kind || 'access'); s.launchLabel = a.name || null; }
         }
-      } catch { /* access lookup is best-effort */ }
+      } catch (e) {
+        // Best-effort, but tell the operator the H is the bare sector centre.
+        if (!accessFailed) { accessFailed = true; warnings.push({ level: 'info', code: 'launch_access_unavailable', message: 'Road / car park lookup (OpenStreetMap) unavailable (' + String(e.message).slice(0, 160) + '); launch sites are sector centres — drag the H markers onto accessible ground.' }); }
+      }
     }
   }
 
