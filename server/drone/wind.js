@@ -11,7 +11,10 @@ function normaliseWind(w) {
   if (!w || typeof w !== 'object') return null;
   const speed = Number(w.speed_ms), gust = Number(w.gust_ms ?? w.speed_ms), from = Number(w.from_deg ?? w.direction_deg);
   if (!Number.isFinite(speed) || speed < 0 || !Number.isFinite(from)) return null;
-  return { speed_ms: speed, gust_ms: Number.isFinite(gust) ? Math.max(gust, speed) : speed, from_deg: ((from % 360) + 360) % 360, height_m: w.height_m ?? null, source: w.source || 'operator', at: w.at || null };
+  const out = { speed_ms: speed, gust_ms: Number.isFinite(gust) ? Math.max(gust, speed) : speed, from_deg: ((from % 360) + 360) % 360, height_m: w.height_m ?? null, source: w.source || 'operator', at: w.at || null };
+  // provenance (Crosspoint station/age, or the reason we fell back) passes straight through for the UI
+  for (const k of ['provider', 'station', 'distance_km', 'age_s', 'surface_ms', 'note', 'fallback_reason']) if (w[k] != null) out[k] = w[k];
+  return out;
 }
 
 // Wind velocity (east, north) in m/s. Meteorological 'from' direction.

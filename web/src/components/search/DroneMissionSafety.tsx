@@ -2,7 +2,7 @@
 // Safety / multi-launch / multi-drone / playback section of the drone planner.
 import { useEffect, useRef, useState } from "react";
 import { Play, Pause, Wind, ShieldAlert, Download, Users } from "lucide-react";
-import { useDroneMissionStore, fmtDuration, partColour, dronePositions, timelineLength, type MissionPlan } from "@/lib/droneMissions";
+import { useDroneMissionStore, fmtDuration, fmtAge, partColour, dronePositions, timelineLength, type MissionPlan } from "@/lib/droneMissions";
 
 export function DroneBlocks({ plan, reason, setReason }: { plan: MissionPlan; reason: string; setReason: (s: string) => void }) {
   const w = plan.wind;
@@ -79,6 +79,28 @@ export function DronePlayback({ plan }: { plan: MissionPlan }) {
       </div>
       {pos.map((d) => (
         <div key={d.drone} className="text-[10px] text-fg-3 flex gap-2"><span style={{ color: partColour(d.part) }}>■</span>{d.name}: {d.state} · part {d.part + 1} · battery <b className={d.batt < 30 ? "text-red-400" : "text-fg-1"}>{Math.round(d.batt)}%</b></div>
+      ))}
+    </div>
+  );
+}
+
+const STATUS_STYLE: Record<string, string> = { ok: "text-green-400", operator: "text-sky-300", stale: "text-amber-300", fallback: "text-amber-300", missing: "text-red-400" };
+const STATUS_LABEL: Record<string, string> = { ok: "Crosspoint · live", operator: "entered by hand", stale: "STALE", fallback: "FALLBACK", missing: "MISSING" };
+
+// Where each safety input came from and how old it is. Fallbacks and gaps are loud.
+export function DroneDataSources({ plan }: { plan: MissionPlan }) {
+  const src = plan.data_sources;
+  if (!src?.length) return null;
+  return (
+    <div className="border border-surface-700 rounded p-1.5 space-y-0.5">
+      <div className="text-[9px] uppercase tracking-wider text-fg-4">Data sources</div>
+      {src.map((d) => (
+        <div key={d.key} className="text-[10px] leading-snug">
+          <span className="text-fg-3">{d.label}</span>{" "}
+          <span className={"font-semibold " + (STATUS_STYLE[d.status] || "text-fg-3")}>{STATUS_LABEL[d.status] || d.status}</span>
+          <span className="text-fg-4"> · {d.age_s != null ? fmtAge(d.age_s) : d.fetched_at ? "as of " + d.fetched_at : ""}{d.key === "notams" && d.pib_issued ? " · PIB issued " + new Date(d.pib_issued).toISOString().slice(11, 16) + "Z" : ""}</span>
+          <div className="text-fg-4">{d.source}{d.detail ? " — " + d.detail : ""}</div>
+        </div>
       ))}
     </div>
   );

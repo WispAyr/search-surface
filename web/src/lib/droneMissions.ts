@@ -5,6 +5,7 @@ import { create } from "zustand";
 export type MissionType = "grid" | "crosshatch" | "corridor" | "orbit" | "waypoint";
 export interface PlanWarning { level: "info" | "warn" | "danger"; code: string; message: string }
 export interface PlanWaypoint { i: number; lon: number; lat: number; height: number; agl: number; ground: number | null; heading: number; gimbal: number; photo: boolean; part?: number; t?: number; batt?: number; rth_reserve?: number }
+export interface DataSource { key: string; label: string; provider: string; source: string; status: "ok" | "stale" | "missing" | "fallback" | "operator"; fetched_at?: string | null; age_s?: number | null; detail?: string | null; pib_issued?: string | null }
 export interface PlanBlock { code: string; message: string; airspace?: string; type?: string }
 export interface PlanLaunch { index: number; lon: number; lat: number; source: string; label: string | null; ground: number | null; drone: number; parts: number[]; rect: [number, number][] | null; max_range_m: number }
 export interface DronePlan { index: number; name: string; parts: number[]; launches: number[]; batteries: number; est_total_s: number; altitude_offset_m: number }
@@ -18,10 +19,12 @@ export interface MissionPlan {
   stats: { waypoints: number; photos: number; lines: number; distance_m: number; est_time_s: number; battery_pct: number; batteries: number; area_m2: number | null; max_agl_m: number; max_height_rel_takeoff_m: number; max_range_m: number; launches?: number; drones?: number; single_drone_total_s?: number; multi_drone_total_s?: number; min_rth_reserve_pct?: number };
   waypoints: PlanWaypoint[];
   parts: PlanPart[];
-  wind?: { speed_ms: number; gust_ms: number; from_deg: number; height_m?: number | null; source?: string; at?: string | null } | null;
+  wind?: { speed_ms: number; gust_ms: number; from_deg: number; height_m?: number | null; source?: string; at?: string | null; provider?: string; station?: string; age_s?: number; note?: string; fallback_reason?: string } | null;
   launches?: PlanLaunch[];
   drones?: DronePlan[];
   blocks?: PlanBlock[];
+  data_sources?: DataSource[];
+  notams?: { id: string; location: string; q_code: string; level: string; text: string }[];
   blocked?: boolean;
   airspace_source?: Record<string, string> | null;
   poi: { lon: number; lat: number } | null;
@@ -158,3 +161,5 @@ export function dronePositions(plan: MissionPlan, t: number) {
   }
   return out;
 }
+
+export function fmtAge(s: number | null | undefined) { if (s == null) return "age unknown"; if (s < 90) return Math.round(s) + " s old"; if (s < 5400) return Math.round(s / 60) + " min old"; if (s < 172800) return (s / 3600).toFixed(1) + " h old"; return Math.round(s / 86400) + " days old"; }

@@ -399,7 +399,7 @@ async function planMission(type, input, rawParams = {}, opts = {}) {
     camera: { label: cam.label, footprint_w_m: round(fp.widthM, 1), footprint_h_m: round(fp.heightM, 1), photo_spacing_m: round(photoSpacing, 1), line_spacing_m: round(lineSpacing, 1) },
     takeoff: launches[0] ? [launches[0].lon, launches[0].lat] : null,
     terrain,
-    wind: { speed_ms: round(W.speed_ms, 1), gust_ms: round(W.gust_ms, 1), from_deg: Math.round(W.from_deg), height_m: W.height_m ?? null, source: W.source || null, at: W.at || null },
+    wind: { speed_ms: round(W.speed_ms, 1), gust_ms: round(W.gust_ms, 1), from_deg: Math.round(W.from_deg), height_m: W.height_m ?? null, source: W.source || null, at: W.at || null, ...Object.fromEntries(['provider', 'station', 'distance_km', 'age_s', 'surface_ms', 'note', 'fallback_reason'].filter((k) => W[k] != null).map((k) => [k, W[k]])) },
     stats: {
       waypoints: waypoints.length, photos: totalPhotos, lines: sectors.reduce((a, s) => a + s.lines, 0), distance_m: Math.round(totalDist),
       est_time_s: Math.round(parts.reduce((a, p) => a + p.est_time_s, 0)), battery_pct: Math.round(parts.reduce((a, p) => a + p.battery_used_pct, 0)),
