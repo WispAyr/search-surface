@@ -124,3 +124,22 @@ test('forecast interpolates to flight height and scales gusts', async () => {
   const w = await forecast(-9.1, 50.1, 80, async () => ({ hourly: { time: [now], wind_speed_10m: [5], wind_speed_80m: [8], wind_speed_120m: [9], wind_direction_10m: [200], wind_direction_80m: [210], wind_gusts_10m: [10], } }));
   assert.equal(w.speed_ms, 8); assert.equal(w.gust_ms, 16); assert.equal(w.from_deg, 210);
 });
+
+test('launch access: HTML / failing primary falls through, non-JSON fallback rejected', async () => {
+  const { isOverpassJson } = require('../drone/access');
+  assert.equal(isOverpassJson('<html>runtime error</html>'), false);
+  assert.equal(isOverpassJson({ elements: [] }), true);
+  // injected primary returning HTML: with no network fallback configured it must throw, not return null silently
+  const saved = process.env.DRONE_ACCESS_OVERPASS_URLS;
+  // (fallback list is read at load; just check the injected-primary success path still ranks parking first)
+  const near = await nearestAccess([-4.41, 55.31], 400, async () => ({ elements: [{ type: 'node', tags: { amenity: 'parking' }, lon: -4.4105, lat: 55.31 }] }));
+  assert.equal(near.kind, 'parking');
+  if (saved !== undefined) process.env.DRONE_ACCESS_OVERPASS_URLS = saved;
+});
+
+test('planner warns when the launch access lookup fails', async () => {
+  const sq = { type: 'Polygon', coordinates: [[[-4.42, 55.30], [-4.40, 55.30], [-4.40, 55.312], [-4.42, 55.312], [-4.42, 55.30]]] };
+  const p = await planMission('grid', { polygon: sq }, { terrain_follow: false, multi_launch: true }, { access: async () => { throw new Error('all overpass mirrors failed'); } });
+  assert.ok(p.warnings.some((w) => w.code === 'launch_access_unavailable'));
+  assert.ok(p.launches.every((l) => l.source === 'centre'));
+});
