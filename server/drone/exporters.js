@@ -28,14 +28,17 @@ function toLitchiCsv(plan, partIndex) {
 // otherwise relativeToGround using the AGL target.
 function toKml(plan, partIndex) {
   const wps = partWaypoints(plan, partIndex);
-  const t0 = plan.terrain?.available ? plan.terrain.takeoffGroundM : null;
-  const mode = t0 != null ? 'absolute' : 'relativeToGround';
-  const alt = (w) => (t0 != null ? t0 + w.height : w.agl);
+  // Heights are relative to each part's own take-off, so use that part's ground.
+  const tg = (w) => plan.parts?.[w.part ?? 0]?.takeoff_ground ?? plan.terrain?.takeoffGroundM;
+  const abs = !!plan.terrain?.available;
+  const mode = abs ? 'absolute' : 'relativeToGround';
+  const alt = (w) => (abs ? tg(w) + w.height : w.agl);
+  const tks = partIndex != null && plan.parts?.[partIndex] ? [plan.parts[partIndex].takeoff] : (plan.launches?.length ? plan.launches.map((l) => [l.lon, l.lat]) : [plan.takeoff]);
   const coords = wps.map((w) => w.lon + ',' + w.lat + ',' + alt(w).toFixed(1)).join(' ');
   return '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document>' +
     '<name>' + esc(plan.name) + '</name>' +
     '<Style id="path"><LineStyle><color>ff00d4ff</color><width>3</width></LineStyle></Style>' +
-    '<Placemark><name>Take-off</name><Point><coordinates>' + plan.takeoff[0] + ',' + plan.takeoff[1] + ',0</coordinates></Point></Placemark>' +
+    tks.map((t, i) => '<Placemark><name>Take-off' + (tks.length > 1 ? ' H' + (i + 1) : '') + '</name><Point><coordinates>' + t[0] + ',' + t[1] + ',0</coordinates></Point></Placemark>').join('') +
     '<Placemark><name>' + esc(plan.name) + ' path</name><styleUrl>#path</styleUrl><LineString><extrude>1</extrude><altitudeMode>' + mode + '</altitudeMode><coordinates>' + coords + '</coordinates></LineString></Placemark>' +
     '<Folder><name>Waypoints</name>' + wps.map((w) => '<Placemark><name>' + (w.i + 1) + '</name><description>' + w.height + ' m above take-off, ' + w.agl + ' m AGL' + (w.photo ? ', photo' : '') + '</description><Point><altitudeMode>' + mode + '</altitudeMode><coordinates>' + w.lon + ',' + w.lat + ',' + alt(w).toFixed(1) + '</coordinates></Point></Placemark>').join('') + '</Folder>' +
     '</Document></kml>\n';
@@ -43,10 +46,10 @@ function toKml(plan, partIndex) {
 
 function toGpx(plan, partIndex) {
   const wps = partWaypoints(plan, partIndex);
-  const t0 = plan.terrain?.available ? plan.terrain.takeoffGroundM : 0;
+  const t0 = (w) => (plan.terrain?.available ? plan.parts?.[w.part ?? 0]?.takeoff_ground ?? plan.terrain.takeoffGroundM : 0);
   return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="search.wispayr.online" xmlns="http://www.topografix.com/GPX/1/1">' +
     '<metadata><name>' + esc(plan.name) + '</name></metadata><rte><name>' + esc(plan.name) + '</name>' +
-    wps.map((w) => '<rtept lat="' + w.lat + '" lon="' + w.lon + '"><ele>' + (t0 + w.height).toFixed(1) + '</ele><name>WP' + (w.i + 1) + '</name></rtept>').join('') +
+    wps.map((w) => '<rtept lat="' + w.lat + '" lon="' + w.lon + '"><ele>' + (t0(w) + w.height).toFixed(1) + '</ele><name>WP' + (w.i + 1) + '</name></rtept>').join('') +
     '</rte></gpx>\n';
 }
 
