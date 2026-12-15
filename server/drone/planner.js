@@ -40,6 +40,8 @@ function normaliseParams(p = {}) {
     capture: ['photo', 'video', 'none'].includes(p.capture) ? p.capture : 'photo',
     terrainFollow: p.terrain_follow !== false,
     terrainStepM: clamp(num(p.terrain_step_m, 40), 10, 500),
+    obstacleCheck: p.obstacle_check !== false,
+    obstacleClearM: clamp(num(p.obstacle_clearance_m, 10), 3, 60),
     margin: clamp(num(p.margin_m, 0), 0, 500),
     corridorWidth: clamp(num(p.corridor_width_m, 60), 5, 2000),
     corridorPasses: p.corridor_passes != null ? clamp(Math.round(num(p.corridor_passes, 0)), 1, 20) : null,
@@ -158,6 +160,38 @@ function tileSegments(hSegs, vSegs, tileW, tileH, minX, minY, nx, ny) {
 // ── main entry ──
 // input: { polygon } | { line } | { center } | { points }
 // opts: { elevation(lonlats)→m[], elevationSource, access(lonlat, radiusM)→{lon,lat,kind,name}|null, wind(lon,lat,heightM)→wind }
+
+// Fold the drones-admin LiDAR result into the plan: lift any waypoint closer than P.obstacleClearM to the highest surface (tree/roof) under it,
+// and check each waypoint can be seen from its launch point. Heights stay relative to take-off, as everywhere else in this planner.
+function applyObstacles({ data, wl, sectors, terrain, P, warnings }) {
+  const clr = P.obstacleClearM;
+  let raised = 0, maxRaise = 0, losChecked = 0, losBlocked = 0, worst = null, maxObstacle = 0;
+  wl.forEach(({ w, si }, k) => {
+    const d = data.waypoints[k]; const L = data.launches?.[si];
+    if (!d || !Number.isFinite(d.ground_m)) return;
+    const launchGround = L && Number.isFinite(L.ground_m) ? L.ground_m : d.ground_m;
+    const aslOf = () => (terrain.available ? d.ground_m + w.aglEff : launchGround + w.height);
+    w.obstacleM = d.obstacle_m;
+    maxObstacle = Math.max(maxObstacle, d.obstacle_m || 0);
+    const room = aslOf() - d.surface_max_m;
+    if (room < clr) { const up = clr - room; w.height += up; w.aglEff += up; raised++; maxRaise = Math.max(maxRaise, up); }
+    if (d.los) {
+      losChecked++;
+      const margin = aslOf() - d.los.min_asl_m;
+      w.losOk = margin >= 1;
+      if (!w.losOk) { losBlocked++; if (!worst || margin < worst.margin_m) worst = { waypoint: k, launch: si, margin_m: round(margin, 1), distance_m: d.los.distance_m, blocker: d.los.blocked_by }; }
+    }
+  });
+  const src = data.source ? data.source.name + ' (' + data.source.capture + ')' : 'Scottish LiDAR';
+  if (raised) warnings.push({ level: 'info', code: 'obstacle_raise', message: raised + ' waypoint(s) lifted by up to ' + round(maxRaise, 1) + ' m to keep ' + clr + ' m over the highest tree or roof under them (' + src + ').' });
+  if (losBlocked) {
+    const b = worst.blocker;
+    warnings.push({ level: 'warn', code: 'los_blocked', message: losBlocked + ' of ' + losChecked + ' waypoints are hidden from their launch point behind trees or buildings (worst: waypoint ' + (worst.waypoint + 1) + ', ' + Math.abs(worst.margin_m) + ' m too low' + (b ? ', behind a ' + b.height_m + ' m object at ' + b.lat.toFixed(5) + ', ' + b.lon.toFixed(5) : '') + '). Move the launch site, add an observer, or raise those legs.' });
+  }
+  return { available: true, checked: true, source: src, licence: 'Open Government Licence v3.0 (Scottish Government / Scottish Remote Sensing Portal)', clearance_m: clr, raised_waypoints: raised, max_raise_m: round(maxRaise, 1), max_obstacle_m: round(maxObstacle, 1),
+    los: { checked: losChecked, blocked: losBlocked, worst }, tallest: (data.objects || []).slice(0, 5), caveat: data.caveat };
+}
+
 async function planMission(type, input, rawParams = {}, opts = {}) {
   if (!TYPES.includes(type)) throw Object.assign(new Error('Unknown mission type: ' + type), { status: 400 });
   const P = normaliseParams(rawParams);
@@ -332,6 +366,27 @@ async function planMission(type, input, rawParams = {}, opts = {}) {
     }
   }
 
+  // ── LiDAR obstacle heights + launch-point line of sight (drones-admin, Scottish LiDAR; optional) ──
+  let obstacles = { available: false, checked: false };
+  if (P.obstacleCheck && typeof opts.obstacles === 'function') {
+    const wl = [];
+    sectors.forEach((s, si) => s.wps.forEach((w) => wl.push({ w, si })));
+    try {
+      const r = await opts.obstacles({ launches: sectors.map((s) => ({ lat: s.takeoff[1], lon: s.takeoff[0] })), waypoints: wl.map(({ w, si }) => ({ lat: w.lonlat[1], lon: w.lonlat[0], launch: si })) });
+      if (r && r.state === 'done' && r.data && Array.isArray(r.data.waypoints) && r.data.waypoints.length === wl.length) {
+        obstacles = applyObstacles({ data: r.data, wl, sectors, terrain, P, warnings });
+      } else if (r && r.state === 'uncovered') {
+        obstacles = { available: false, checked: true, reason: 'outside Scottish LiDAR coverage' };
+        warnings.push({ level: 'info', code: 'obstacles_uncovered', message: 'Obstacle heights and launch line of sight were not checked: this area is outside the Scottish LiDAR coverage. Check trees, masts and buildings on site.' });
+      } else if (r && r.state === 'pending') {
+        obstacles = { available: false, checked: false, pending: true, job: r.id };
+        warnings.push({ level: 'info', code: 'obstacles_pending', message: 'LiDAR obstacle heights are still being computed for this route; plan again in a minute for the clearance and line-of-sight check. Heights shown ignore trees and buildings until then.' });
+      } else if (r && r.state === 'failed') {
+        warnings.push({ level: 'warn', code: 'obstacles_unavailable', message: 'LiDAR obstacle check failed (' + String(r.note || 'job failed').slice(0, 120) + '); heights ignore trees and buildings.' });
+      }
+    } catch (e) { warnings.push({ level: 'warn', code: 'obstacles_unavailable', message: 'LiDAR obstacle check unavailable (' + String(e.message).slice(0, 120) + '); heights ignore trees and buildings.' }); }
+  }
+
   // ── timing, battery and parts (per sector, wind-aware) ──
   const waypoints = [], parts = [];
   let totalDist = 0, worstReserve = 100;
@@ -342,7 +397,7 @@ async function planMission(type, input, rawParams = {}, opts = {}) {
       const from = waypoints.length;
       s.wps.slice(p.from, p.to + 1).forEach((w, k) => {
         const tl = p.timeline[k];
-        waypoints.push({ i: waypoints.length, lon: round(w.lonlat[0], 7), lat: round(w.lonlat[1], 7), height: round(w.height, 1), agl: round(w.aglEff, 1), ground: w.ground != null ? round(w.ground, 1) : null, heading: round(w.heading, 1), gimbal: w.gimbal, photo: w.photo, part: parts.length, t: Math.round(tl.t), batt: round(tl.batt, 1), rth_reserve: round(tl.reserve, 1) });
+        waypoints.push({ i: waypoints.length, lon: round(w.lonlat[0], 7), lat: round(w.lonlat[1], 7), height: round(w.height, 1), agl: round(w.aglEff, 1), ground: w.ground != null ? round(w.ground, 1) : null, obstacle_m: w.obstacleM != null ? round(w.obstacleM, 1) : null, los_ok: w.losOk != null ? w.losOk : null, heading: round(w.heading, 1), gimbal: w.gimbal, photo: w.photo, part: parts.length, t: Math.round(tl.t), batt: round(tl.batt, 1), rth_reserve: round(tl.reserve, 1) });
       });
       worstReserve = Math.min(worstReserve, p.minReserve);
       totalDist += p.distance;
@@ -403,6 +458,7 @@ async function planMission(type, input, rawParams = {}, opts = {}) {
     camera: { label: cam.label, footprint_w_m: round(fp.widthM, 1), footprint_h_m: round(fp.heightM, 1), photo_spacing_m: round(photoSpacing, 1), line_spacing_m: round(lineSpacing, 1) },
     takeoff: launches[0] ? [launches[0].lon, launches[0].lat] : null,
     terrain,
+    obstacles,
     wind: { speed_ms: round(W.speed_ms, 1), gust_ms: round(W.gust_ms, 1), from_deg: Math.round(W.from_deg), height_m: W.height_m ?? null, source: W.source || null, at: W.at || null, ...Object.fromEntries(['provider', 'station', 'distance_km', 'age_s', 'surface_ms', 'note', 'fallback_reason'].filter((k) => W[k] != null).map((k) => [k, W[k]])) },
     stats: {
       waypoints: waypoints.length, photos: totalPhotos, lines: sectors.reduce((a, s) => a + s.lines, 0), distance_m: Math.round(totalDist),
