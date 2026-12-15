@@ -195,6 +195,9 @@ export function DroneMissionPanel({ operation }: { operation: SearchOperation })
             <Stat k="Line spacing" v={plan.camera.line_spacing_m + " m"} /><Stat k="Photo spacing" v={plan.camera.photo_spacing_m + " m"} /><Stat k="Area" v={plan.stats.area_m2 != null ? (plan.stats.area_m2 / 10000).toFixed(2) + " ha" : "—"} />
           </div>
           <div className="text-[10px] text-fg-4">Terrain: {plan.terrain.available ? plan.terrain.source + " · ground " + plan.terrain.minGroundM + "–" + plan.terrain.maxGroundM + " m, take-off " + plan.terrain.takeoffGroundM + " m" : "flat assumption"}</div>
+          {plan.obstacles?.available && (
+            <div className="text-[10px] text-fg-4">LiDAR obstacles: {plan.obstacles.source} · tallest under the route {plan.obstacles.max_obstacle_m} m · {plan.obstacles.raised_waypoints} waypoint(s) lifted for {plan.obstacles.clearance_m} m clearance · line of sight from launch: {plan.obstacles.los?.checked ? (plan.obstacles.los.checked - plan.obstacles.los.blocked) + " of " + plan.obstacles.los.checked + " visible" : "n/a"} (Scottish LiDAR, OGL v3)</div>
+          )}
           <DroneBlocks plan={plan} reason={overrideReason} setReason={setOverrideReason} />
           <DroneDataSources plan={plan} />
           <DronePlayback plan={plan} />

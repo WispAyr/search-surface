@@ -15,6 +15,7 @@ export interface MissionPlan {
   params: Record<string, any>;
   camera: { label: string; footprint_w_m: number; footprint_h_m: number; photo_spacing_m: number; line_spacing_m: number };
   takeoff: [number, number];
+  obstacles?: { available: boolean; checked: boolean; pending?: boolean; reason?: string; source?: string; licence?: string; clearance_m?: number; raised_waypoints?: number; max_raise_m?: number; max_obstacle_m?: number; los?: { checked: number; blocked: number; worst: { waypoint: number; launch: number; margin_m: number; distance_m: number; blocker: { lat: number; lon: number; height_m: number } | null } | null }; tallest?: { kind: string; max_height_m: number; lat: number; lon: number }[] };
   terrain: { source: string | null; available: boolean; takeoffGroundM?: number; minGroundM?: number; maxGroundM?: number };
   stats: { waypoints: number; photos: number; lines: number; distance_m: number; est_time_s: number; battery_pct: number; batteries: number; area_m2: number | null; max_agl_m: number; max_height_rel_takeoff_m: number; max_range_m: number; launches?: number; drones?: number; single_drone_total_s?: number; multi_drone_total_s?: number; min_rth_reserve_pct?: number };
   waypoints: PlanWaypoint[];

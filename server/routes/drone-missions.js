@@ -20,6 +20,7 @@ const { toLitchiCsv, toKml, toGpx } = require('../drone/exporters');
 const { checkAirspace } = require('../drone/airspace');
 const xp = require('../drone/crosspoint');
 const elevation = require('../drone/elevation');
+const lidar = require('../drone/lidar-obstacles');
 const wind = require('../drone/wind');
 const { nearestAccess } = require('../drone/access');
 const { createZip } = require('../drone/zip');
@@ -57,6 +58,8 @@ async function buildPlan(req, body) {
     elevation: (pts) => elevation.elevations(pts), elevationSource: elevation.SOURCE,
     // Wind: Crosspoint (METAR/TAF) first; Open-Meteo only as a visible fallback.
     wind: process.env.DRONE_WIND_OFF ? null : (process.env.DRONE_CROSSPOINT_OFF ? (lon, lat, h) => wind.forecast(lon, lat, h) : xp.windProvider(xpClient, (lon, lat, h) => wind.forecast(lon, lat, h))),
+    // LiDAR obstacle heights + launch-point line of sight (Scotland; drones-admin). Off without the fleet-link key or with DRONE_LIDAR_OFF.
+    obstacles: lidar.configured() ? lidar.provider() : null,
     access: process.env.DRONE_ACCESS_OFF ? null : (ll, r) => nearestAccess(ll, r),
   });
   const air = checkAirspace(plan);
